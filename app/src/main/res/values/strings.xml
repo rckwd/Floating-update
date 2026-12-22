@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">SRF Floating</string>
+    <string name="acc_desc">Membaca ID Pesanan dari Shopee Seller, Lazada Seller, dan TikTok Seller secara lokal untuk antrean update status ke Google Sheets.</string>
+</resources>

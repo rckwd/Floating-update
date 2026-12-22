@@ -59,6 +59,16 @@ object SheetApiClient {
         }
     }
 
+    private fun normalizeKonfirmasi(raw: String): String {
+        val v = raw.trim().uppercase()
+        return when {
+            v.contains("SUDAH") -> "Sudah Kembali"
+            v.contains("BELUM") -> "Belum Kembali"
+            v == "-" || v == "—" || v.contains("TIDAK DIKIRIM") -> "-"
+            else -> ""
+        }
+    }
+
     private fun toUpperSet(obj: JsonObject, key: String): Set<String> {
         val out = HashSet<String>()
         val el = obj.get(key) ?: return out
@@ -106,6 +116,7 @@ object SheetApiClient {
 
                         val rawStatus = o.str("status", "statusPaket")
                         val st = normalizeStatus(rawStatus, bucketKey)
+                        val konf = normalizeKonfirmasi(o.str("konfirmasiFisik", "konfirmasi", "fisik"))
 
                         list.add(
                             UpdatedItem(
@@ -117,7 +128,7 @@ object SheetApiClient {
                                 platform = o.str("platform", "marketplace").ifBlank { "Shopee" },
                                 toko = o.str("toko", "namaToko"),
                                 status = st,
-                                hasil = "Sinkron",
+                                hasil = konf.ifBlank { "Sinkron" },
                                 waktu = now
                             )
                         )
@@ -128,7 +139,6 @@ object SheetApiClient {
                     collect(root, "paket")
                 } else if (root.isJsonObject) {
                     val ro = root.asJsonObject
-                    // Prioritaskan kasus penting dulu (Batal/Gagal/Retur), lalu ambil SEMUA bucket tanpa batas
                     listOf(
                         "batal", "gagal", "rts", "returPembeli", "retur",
                         "transit", "terkirim", "selesai",

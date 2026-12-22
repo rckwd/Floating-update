@@ -11,10 +11,12 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.Space
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +80,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun startForegroundNotification() {
-        val chId = "srf_updater_pill"
+        val chId = "srf_floating_pill"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(
@@ -112,28 +114,41 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(10), dp(4), dp(10), dp(2))
             alpha = 1.0f
         }
 
+        // Full-width bottom capsule — NEVER clips buttons on any phone screen!
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(6), dp(8), dp(6))
             elevation = dp(10).toFloat()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
         pillBgView = pill
 
         val btnStatus = TextView(this).apply {
+            text = "SHP • Transit ▾"
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             setOnClickListener {
                 val list = OrderIdExtractor.ALL_STATUSES
                 val idx = list.indexOf(OrderCollector.activeStatus)
                 val next = list[(idx + 1) % list.size]
                 OrderCollector.setStatus(next)
                 Prefs.setSelectedStatus(this@FloatingBubbleService, next)
-                OrderCollector.setMessage("Status: $next")
+                OrderCollector.setMessage("Target: $next • ketuk ▶ untuk scan")
             }
         }
         statusBtn = btnStatus
@@ -149,9 +164,15 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         pill.addView(dot)
 
         val tvCount = TextView(this).apply {
+            text = "0 baru"
             textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(4), dp(4), dp(8), dp(4))
+            setSingleLine(true)
+            setPadding(dp(4), dp(4), dp(6), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             setOnLongClickListener {
                 OrderCollector.clear()
                 true
@@ -160,13 +181,22 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         countTv = tvCount
         pill.addView(tvCount)
 
+        // Flexible spacer pushes action buttons cleanly to the right edge
+        pill.addView(Space(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+
         val btnPlay = TextView(this).apply {
-            textSize = 11.5f
+            text = "▶"
+            textSize = 12f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            gravity = Gravity.CENTER
+            minWidth = dp(42)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = dp(6) }
             setOnClickListener { toggleRecording() }
         }
@@ -178,8 +208,13 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
             background = roundedBg("#1D4ED8", 16)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             setOnClickListener { scope.launch { flushQueue(isAuto = false) } }
             setOnLongClickListener { stopSelf(); true }
         }
@@ -189,26 +224,30 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         container.addView(pill)
 
         val tvMsg = TextView(this).apply {
-            textSize = 9.5f
+            text = "Siap • Ketuk ▶ untuk mulai baca ID"
+            textSize = 10f
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
             setTextColor(Color.WHITE)
-            background = roundedBg("#DF0F172A", 12)
+            background = roundedBg("#E60F172A", 12)
             setPadding(dp(10), dp(3), dp(10), dp(3))
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(4) }
         }
         msgTv = tvMsg
         container.addView(tvMsg)
 
         val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = dp(72)
+            y = dp(10)
         }
 
         barView = container
@@ -218,6 +257,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
     private fun toggleRecording() {
         val next = !OrderCollector.isRecording
         if (next && OrderCollector.activePlatform == "TikTok" && !OcrCaptureService.isRunning) {
+            OrderCollector.setMessage("Meminta izin OCR lokal TikTok...")
             val intent = Intent(this, ScreenCapturePermissionActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -225,7 +265,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             return
         }
         if (next && OrderCollector.activePlatform != "TikTok" && SrfAccessibilityService.instance == null) {
-            OrderCollector.setMessage("Aktifkan Aksesibilitas SRF Floating")
+            OrderCollector.setMessage("Aktifkan Aksesibilitas SRF Floating dulu")
             return
         }
         OrderCollector.setRecordingState(next)
@@ -246,12 +286,12 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         if (queue.isEmpty()) {
             if (!isAuto) {
                 OrderCollector.setSendingState(true)
-                OrderCollector.setMessage("Menarik cache Sheet...")
+                OrderCollector.setMessage("Menarik semua data Sheet...")
                 when (val cr = SheetApiClient.fetchFullCache(url)) {
                     is SheetApiClient.CacheResult.Ok -> {
                         Prefs.saveCache(this, cr.items)
                         Prefs.setLastSyncTs(this, System.currentTimeMillis())
-                        OrderCollector.setMessage("Cache: ${cr.items.size} pesanan")
+                        OrderCollector.setMessage("Cache penuh: ${cr.items.size} pesanan")
                     }
                     is SheetApiClient.CacheResult.Err -> OrderCollector.setMessage(cr.message)
                 }
@@ -263,7 +303,6 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         OrderCollector.setSendingState(true)
         OrderCollector.setMessage("Sinkron ${queue.size} pesanan...")
 
-        // Kelompokkan berdasarkan platform + status agar 1 request per kelompok
         val groups = queue.groupBy { it.platform to it.status }
         val remaining = queue.toMutableList()
         var totalSent = 0
@@ -315,7 +354,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         pillBgView?.background = roundedBg(
             if (dark) "#1E293B" else "#FFFFFF",
             24,
-            if (dark) "#334155" else "#CBD5E1",
+            if (dark) "#475569" else "#CBD5E1",
             1
         )
         statusBtn?.apply {
@@ -347,5 +386,8 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         syncBtn?.isEnabled = !OrderCollector.isSending
         syncBtn?.alpha = if (OrderCollector.isSending) 0.6f else 1f
         msgTv?.text = OrderCollector.lastMessage
+
+        barView?.requestLayout()
+        barView?.invalidate()
     }
 }

@@ -112,6 +112,8 @@ object OrderCollector {
     fun setPlatform(platform: String) {
         if (activePlatform != platform) {
             activePlatform = platform
+            activeStatus = "BLOKIR"
+            refreshSessionMatches()
             notifyChanged()
         }
     }
@@ -151,6 +153,8 @@ object OrderCollector {
         val oldSt = norm(cached.status)
         val oldKonf = norm(cached.hasil)
         val newSt = norm(targetStatus)
+
+        if (newSt.isEmpty() || newSt == "blokir") return "blocked" to ""
 
         // Kunci permanen jika fisik sudah kembali ke gudang
         if (oldKonf.contains("sudah kembali")) return "protected" to ""

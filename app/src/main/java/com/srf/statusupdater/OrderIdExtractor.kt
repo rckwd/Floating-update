@@ -32,16 +32,55 @@ object OrderIdExtractor {
             val s = mapStatusKeyword(raw, platform)
             if (s != null) return s
         }
+        val headerScope = lines.take(25).map { it.trim().lowercase() }
+        // BLOKIR tab proses/belum dikirim agar status lama TIDAK PERNAH kebawa ke layar ini!
+        val isNonUpdatable = headerScope.any {
+            it.contains("untuk diproses") ||
+                it.contains("menunggu penyerahan") ||
+                it.contains("menunggu pengaturan") ||
+                it.contains("perlu dikirim") ||
+                it.contains("belum dibayar") ||
+                it.contains("belum bayar") ||
+                it.contains("siap dikirim") ||
+                it.contains("perlu dikemas")
+        }
+        // Cek dulu apakah ada tab/filter eksplisit yang memang valid
+        val hasExplicitFailed = headerScope.any {
+            it.contains("pengantaran gagal") || it.contains("pengiriman gagal") || it.contains("gagal kirim")
+        }
+        val hasExplicitReturn = headerScope.any {
+            it.contains("kelola pengembalian") || it.contains("pengembalian barang") ||
+                it.contains("pengembalian dana") || it.contains("sedang dikembalikan")
+        }
+        val hasExplicitCancel = headerScope.any {
+            it == "pembatalan" || it.startsWith("pembatalan (") || it == "pembatalan baru"
+        }
+        if (isNonUpdatable && !hasExplicitFailed && !hasExplicitReturn && !hasExplicitCancel) {
+            return "BLOKIR"
+        }
+
+        // PRIORITAS 1: Filter header TikTok/Shopee/Lazada yang spesifik
+        // Jangan sampai tulisan "Dibatalkan" di dalam kartu menimpa filter "Pengantaran gagal"!
+        if (headerScope.any { it.contains("pengantaran gagal") || it.contains("pengiriman gagal") || it.contains("gagal kirim") }) {
+            return "Gagal"
+        }
+        if (headerScope.any { it.contains("kelola pengembalian") || it.contains("pengembalian barang") || it.contains("pengembalian dana") || it.contains("sedang dikembalikan") }) {
+            return "Retur"
+        }
+        if (headerScope.any { it == "pembatalan" || it.startsWith("pembatalan (") || it == "pembatalan baru" }) {
+            return "Batal"
+        }
+
         val counts = LinkedHashMap<String, Int>()
         val scope = lines.take(70)
         for (raw in scope) {
             val l = raw.trim().lowercase()
             val mapped = when {
-                l == "dibatalkan" || l.startsWith("dibatalkan (") || l == "pembatalan" || l == "pembatalan baru" ||
-                    l == "dibatalkan oleh pembeli" || l == "dibatalkan oleh tiktok" || l == "dibatalkan oleh penjual" -> "Batal"
-                l == "pengantaran gagal" || l == "pengiriman gagal" || l == "gagal kirim" -> "Gagal"
+                l.contains("pengantaran gagal") || l.contains("pengiriman gagal") || l.contains("gagal kirim") -> "Gagal"
                 l == "kelola pengembalian" || l == "pengembalian barang" || l == "pengembalian dana" ||
                     l == "sedang dikembalikan" -> "Retur"
+                l == "dibatalkan" || l.startsWith("dibatalkan (") || l == "pembatalan" || l == "pembatalan baru" ||
+                    l == "dibatalkan oleh pembeli" || l == "dibatalkan oleh tiktok" || l == "dibatalkan oleh penjual" -> "Batal"
                 l == "dikonfirmasi" || l == "selesai" || l == "terkonfirmasi" -> "Selesai"
                 l == "terkirim" || l == "telah dikirimkan" || l == "telah dikirim" -> "Terkirim"
                 l == "sedang transit" || l == "sudah kirim" || l == "sedang dikirim" ||
@@ -50,6 +89,7 @@ object OrderIdExtractor {
             }
             if (mapped != null) counts[mapped] = (counts[mapped] ?: 0) + 1
         }
+        if ((counts["Gagal"] ?: 0) > 0) return "Gagal"
         return counts.maxByOrNull { it.value }?.key
     }
 

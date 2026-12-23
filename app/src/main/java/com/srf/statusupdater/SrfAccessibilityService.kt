@@ -120,12 +120,12 @@ class SrfAccessibilityService : AccessibilityService() {
                                         .flatMap { b -> b.lines.map { it.text.trim() } }
                                         .filter { it.isNotEmpty() }
                                     val detected = OrderIdExtractor.detectStatusFromLines(lines, emptyList(), "TikTok")
-                                    if (detected != null && detected != OrderCollector.activeStatus) {
-                                        OrderCollector.setStatus(detected)
-                                    }
-                                    val ids = OrderIdExtractor.extract(lines, "TikTok")
-                                    if (ids.isNotEmpty()) {
-                                        OrderCollector.addIds(ids)
+                                    OrderCollector.setStatus(detected ?: "BLOKIR")
+                                    if (detected == null || detected == "BLOKIR") {
+                                        OrderCollector.setMessage("Tab belum didukung / tahan dulu")
+                                    } else {
+                                        val ids = OrderIdExtractor.extract(lines, "TikTok")
+                                        if (ids.isNotEmpty()) OrderCollector.addIds(ids)
                                     }
                                 }
                                 .addOnCompleteListener {
@@ -171,11 +171,13 @@ class SrfAccessibilityService : AccessibilityService() {
             if (lines.isEmpty()) return
 
             val detectedStatus = OrderIdExtractor.detectStatusFromLines(lines, selected, platform)
-            if (detectedStatus != null && detectedStatus != OrderCollector.activeStatus) {
-                OrderCollector.setStatus(detectedStatus)
-            }
+            OrderCollector.setStatus(detectedStatus ?: "BLOKIR")
 
             if (!OrderCollector.isRecording) return
+            if (detectedStatus == null || detectedStatus == "BLOKIR") {
+                OrderCollector.setMessage("Tab ini ditahan (bukan status update)")
+                return
+            }
 
             val ids = OrderIdExtractor.extract(lines, platform)
             if (ids.isNotEmpty()) {

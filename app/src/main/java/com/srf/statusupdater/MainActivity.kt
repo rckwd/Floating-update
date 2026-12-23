@@ -207,7 +207,7 @@ class MainActivity : Activity(), OrderCollector.Listener {
             setTextColor(Color.parseColor(p.text))
         })
         titleCol.addView(TextView(this).apply {
-            text = "v2.0.7 • Support Resi Floating"
+            text = "v2.0.9 • Support Resi Floating"
             textSize = 10f
             setTextColor(Color.parseColor(p.subText))
         })
@@ -1014,7 +1014,7 @@ class MainActivity : Activity(), OrderCollector.Listener {
                 }
             })
             addView(TextView(this@MainActivity).apply {
-                text = "SRF Floating v2.0.7 • Bagian dari ekosistem SRF Connect & SRF V4. Khusus TikTok Shop memakai ML Kit OCR lokal di RAM (tanpa menyimpan gambar/video)."
+                text = "SRF Floating v2.0.9 • Bagian dari ekosistem SRF Connect & SRF V4. Khusus TikTok Shop memakai ML Kit OCR lokal di RAM (tanpa menyimpan gambar/video)."
                 textSize = 10f
                 setTextColor(Color.parseColor(p.subText))
                 setPadding(0, dp(8), 0, 0)

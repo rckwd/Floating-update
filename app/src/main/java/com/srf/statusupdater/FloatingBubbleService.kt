@@ -544,7 +544,8 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         statusBtn?.apply {
             setTextColor(textCol)
             background = roundedBg(if (dark) "#1E293B" else "#F1F5F9", 10, panelBorder, 1)
-            text = "$pfShort • ${OrderCollector.activeStatus} (Auto)"
+            val stDisplay = if (OrderCollector.activeStatus == "BLOKIR") "Tab Ditahan" else "${OrderCollector.activeStatus} (Auto)"
+            text = "$pfShort • $stDisplay"
         }
 
         val rec = OrderCollector.isRecording

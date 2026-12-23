@@ -8,11 +8,13 @@ data class SessionEntry(
     val platform: String,
     val status: String,
     val oldStatus: String = "",
+    val oldKonfirmasi: String = "",
+    val targetKonfirmasi: String = "",
     val toko: String = "",
     val sku: String = "",
     val variasi: String = "",
     val resi: String = "",
-    val matchState: String = "new", // "update" | "same" | "new"
+    val matchState: String = "missing", // "update" | "same" | "protected" | "blocked" | "missing"
     val waktu: Long = System.currentTimeMillis()
 )
 
@@ -20,6 +22,17 @@ object OrderCollector {
     interface Listener {
         fun onChanged()
     }
+
+    // Urutan normal: TIDAK BOLEH turun!
+    private val RANK = mapOf(
+        "dicetak" to 0,
+        "cetak" to 0,
+        "keluar" to 1,
+        "transit" to 2,
+        "dikirim" to 3,
+        "terkirim" to 4,
+        "selesai" to 5
+    )
 
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val lock = Any()
@@ -121,9 +134,75 @@ object OrderCollector {
         notifyChanged()
     }
 
-    private fun computeMatch(cached: UpdatedItem?, targetStatus: String): String {
-        if (cached == null) return "new"
-        return if (cached.status.equals(targetStatus, ignoreCase = true)) "same" else "update"
+    private fun norm(s: String): String = s.trim().lowercase()
+
+    /**
+     * Evaluasi transisi status sesuai aturan bisnis SRF Floating v2.0.7:
+     * Returns Pair(matchState, targetKonfirmasi)
+     * - missing: tidak ada di cache lokal -> WAJIB DITOLAK (nol data baru)
+     * - protected: sudah "Sudah Kembali" (terkunci permanen) atau Dicetak non-Batal
+     * - blocked: melanggar urutan naik / asal tidak diizinkan untuk Batal/Gagal/Retur
+     * - same: status sudah sama persis
+     * - update: VALID dan boleh masuk antrean update!
+     */
+    private fun evaluateTransition(cached: UpdatedItem?, targetStatus: String): Pair<String, String> {
+        if (cached == null) return "missing" to ""
+
+        val oldSt = norm(cached.status)
+        val oldKonf = norm(cached.hasil)
+        val newSt = norm(targetStatus)
+
+        // Kunci permanen jika fisik sudah kembali ke gudang
+        if (oldKonf.contains("sudah kembali")) return "protected" to ""
+
+        val isOldDicetak = oldSt.contains("cetak") || oldSt.contains("print")
+        val isOldKeluar = oldSt.contains("keluar")
+
+        // 1. Aturan BATAL
+        if (newSt == "batal") {
+            return when {
+                oldSt == "batal" -> "same" to ""
+                isOldDicetak -> "update" to "-"
+                isOldKeluar -> "update" to "Belum Kembali"
+                else -> "blocked" to ""
+            }
+        }
+
+        // 2. Aturan GAGAL KIRIM (hanya dari Transit, Dikirim, Terkirim)
+        if (newSt == "gagal") {
+            return when {
+                oldSt == "gagal" -> "same" to ""
+                oldSt in setOf("transit", "dikirim", "terkirim") -> "update" to "Belum Kembali"
+                else -> "blocked" to ""
+            }
+        }
+
+        // 3. Aturan RETUR (hanya dari Transit, Dikirim, Terkirim, Selesai)
+        if (newSt == "retur") {
+            return when {
+                oldSt == "retur" -> "same" to ""
+                oldSt in setOf("transit", "dikirim", "terkirim", "selesai") -> "update" to "Belum Kembali"
+                else -> "blocked" to ""
+            }
+        }
+
+        // 4. Urutan normal: hanya boleh NAIK (Transit/Dikirim/Terkirim/Selesai)
+        // Dicetak dilindungi: hanya boleh diubah ke Batal -
+        if (isOldDicetak) return "protected" to ""
+
+        val newRank = RANK[newSt] ?: return "blocked" to ""
+        if (newRank < 2) return "blocked" to "" // Aplikasi ini tidak mengubah ke Dicetak/Keluar
+
+        val oldRank = RANK[oldSt]
+        if (oldRank == null) {
+            // Jika status lama sudah Batal / Gagal / Retur, tidak boleh kembali ke alur normal
+            return "blocked" to ""
+        }
+        return when {
+            newRank == oldRank -> "same" to ""
+            newRank > oldRank -> "update" to ""
+            else -> "blocked" to "" // Tidak boleh turun!
+        }
     }
 
     private fun refreshSessionMatches() {
@@ -133,23 +212,22 @@ object OrderCollector {
             for (i in sessionEntries.indices) {
                 val e = sessionEntries[i]
                 val cached = idx[e.orderId.uppercase()]
+                val (mState, tKonf) = evaluateTransition(cached, st)
                 sessionEntries[i] = e.copy(
                     status = st,
                     oldStatus = cached?.status.orEmpty(),
+                    oldKonfirmasi = cached?.hasil.orEmpty(),
+                    targetKonfirmasi = tKonf,
                     toko = cached?.toko.orEmpty().ifBlank { e.toko },
                     sku = cached?.sku.orEmpty().ifBlank { e.sku },
                     variasi = cached?.variasi.orEmpty().ifBlank { e.variasi },
                     resi = cached?.resi.orEmpty().ifBlank { e.resi },
-                    matchState = computeMatch(cached, st)
+                    matchState = mState
                 )
             }
         }
     }
 
-    /**
-     * Tangkap ID ke sesi Floating & langsung auto-cocokkan ke cache lokal (RAM) detik itu juga!
-     * Anti-duplikat sesi: kalau user scroll balik ke atas, ID yang sudah pernah dibaca TIDAK dicatat ulang.
-     */
     fun addIds(newIds: Collection<String>): Int {
         if (newIds.isEmpty()) return 0
         val pf = activePlatform
@@ -162,6 +240,7 @@ object OrderCollector {
                 if (oid.isEmpty()) continue
                 if (sessionIdSet.add(oid)) {
                     val cached = idx[oid]
+                    val (mState, tKonf) = evaluateTransition(cached, st)
                     sessionEntries.add(
                         0,
                         SessionEntry(
@@ -169,11 +248,13 @@ object OrderCollector {
                             platform = pf,
                             status = st,
                             oldStatus = cached?.status.orEmpty(),
+                            oldKonfirmasi = cached?.hasil.orEmpty(),
+                            targetKonfirmasi = tKonf,
                             toko = cached?.toko.orEmpty(),
                             sku = cached?.sku.orEmpty(),
                             variasi = cached?.variasi.orEmpty(),
                             resi = cached?.resi.orEmpty(),
-                            matchState = computeMatch(cached, st),
+                            matchState = mState,
                             waktu = System.currentTimeMillis()
                         )
                     )
@@ -182,17 +263,16 @@ object OrderCollector {
             }
         }
         if (added > 0) {
-            val upd = sessionSnapshot().count { it.matchState != "same" }
-            val same = sessionSnapshot().count { it.matchState == "same" }
-            lastMessage = "+$added baru • $upd update • $same sama"
+            val snap = sessionSnapshot()
+            val upd = snap.count { it.matchState == "update" }
+            val same = snap.count { it.matchState == "same" }
+            val rej = snap.count { it.matchState != "update" && it.matchState != "same" }
+            lastMessage = "+$added baca • $upd upd • $same sama • $rej tolak"
             notifyChanged()
         }
         return added
     }
 
-    /**
-     * Masukkan hanya ID yang berubah/baru ke antrean lokal (manual tombol Cocokkan).
-     */
     fun commitSessionToLocal(): Pair<Int, Int> {
         val ctx = appContext ?: return 0 to 0
         refreshSessionMatches()
@@ -208,15 +288,16 @@ object OrderCollector {
 
         var added = 0
         var skipped = 0
+        var rejected = 0
         val now = System.currentTimeMillis()
 
         for (entry in items) {
-            val oid = entry.orderId.uppercase()
-            val targetStatus = activeStatus
-            if (entry.matchState == "same") {
-                skipped++
+            if (entry.matchState != "update") {
+                if (entry.matchState == "same") skipped++ else rejected++
                 continue
             }
+            val oid = entry.orderId.uppercase()
+            val targetStatus = activeStatus
             val qKey = "$oid|$targetStatus"
             if (qKey in queueKeys) {
                 skipped++
@@ -240,12 +321,12 @@ object OrderCollector {
         }
 
         Prefs.savePendingQueue(ctx, currentQueue)
-        if (skipped > 0) {
-            Prefs.setSkippedDupes(ctx, Prefs.getSkippedDupes(ctx) + skipped)
+        if (skipped + rejected > 0) {
+            Prefs.setSkippedDupes(ctx, Prefs.getSkippedDupes(ctx) + skipped + rejected)
         }
-        lastMessage = "Masuk antrean: +$added update • $skipped sama"
+        lastMessage = "Antrean: +$added upd • $skipped sama • $rejected tolak"
         notifyChanged()
-        return added to skipped
+        return added to (skipped + rejected)
     }
 
     fun sessionSnapshot(): List<SessionEntry> = synchronized(lock) { sessionEntries.toList() }

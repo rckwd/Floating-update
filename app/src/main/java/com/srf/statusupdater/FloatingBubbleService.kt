@@ -194,19 +194,14 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
                 bottomMargin = dp(6)
             }
         }
+        // Read-only auto-detected status (tidak bisa diklik manual agar tidak salah ubah!)
         val btnStatus = TextView(this).apply {
-            text = "TT • Transit ▾"
+            text = "TT • Auto"
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
             setPadding(dp(9), dp(5), dp(9), dp(5))
-            setOnClickListener {
-                val list = OrderIdExtractor.ALL_STATUSES
-                val idx = list.indexOf(OrderCollector.activeStatus)
-                val next = list[(idx + 1) % list.size]
-                OrderCollector.setStatus(next)
-                Prefs.setSelectedStatus(this@FloatingBubbleService, next)
-                OrderCollector.setMessage("Target status: $next")
-            }
+            isClickable = false
+            isFocusable = false
         }
         statusBtn = btnStatus
         hdr.addView(btnStatus)
@@ -549,7 +544,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         statusBtn?.apply {
             setTextColor(textCol)
             background = roundedBg(if (dark) "#1E293B" else "#F1F5F9", 10, panelBorder, 1)
-            text = "$pfShort • ${OrderCollector.activeStatus} ▾"
+            text = "$pfShort • ${OrderCollector.activeStatus} (Auto)"
         }
 
         val rec = OrderCollector.isRecording
@@ -558,9 +553,10 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
 
         expandBtn?.text = "$pfShort • $sessionCnt" + if (isPanelOpen) " ▴" else " ▾"
 
-        val updCnt = sessionItems.count { it.matchState != "same" }
+        val updCnt = sessionItems.count { it.matchState == "update" }
         val sameCnt = sessionItems.count { it.matchState == "same" }
-        sessionHeaderTv?.text = "Sesi: $sessionCnt ID ($updCnt update • $sameCnt sama)"
+        val rejCnt = sessionItems.count { it.matchState != "update" && it.matchState != "same" }
+        sessionHeaderTv?.text = "Sesi: $sessionCnt ($updCnt upd • $sameCnt sama • $rejCnt tolak)"
         sessionHeaderTv?.setTextColor(textCol)
 
         msgTv?.text = OrderCollector.lastMessage
@@ -583,12 +579,16 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
                         val bgHex = when (entry.matchState) {
                             "update" -> "#ECFDF5"
                             "same" -> "#F1F5F9"
-                            else -> "#EFF6FF"
+                            "protected" -> "#FFFBEB"
+                            "blocked" -> "#FFF7ED"
+                            else -> "#FEF2F2"
                         }
                         val strokeHex = when (entry.matchState) {
                             "update" -> "#86EFAC"
                             "same" -> "#CBD5E1"
-                            else -> "#93C5FD"
+                            "protected" -> "#FCD34D"
+                            "blocked" -> "#FDBA74"
+                            else -> "#FCA5A5"
                         }
                         background = roundedBg(bgHex, 8, strokeHex, 1)
                         setPadding(dp(7), dp(5), dp(7), dp(5))
@@ -610,15 +610,24 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
                         ellipsize = TextUtils.TruncateAt.END
                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     })
+                    val konfSuffix = when (entry.targetKonfirmasi) {
+                        "-" -> " -"
+                        "Belum Kembali" -> " (Blm)"
+                        else -> ""
+                    }
                     val badgeTxt = when (entry.matchState) {
-                        "update" -> if (entry.oldStatus.isNotBlank()) "${entry.oldStatus}→${entry.status}" else "→${entry.status}"
+                        "update" -> if (entry.oldStatus.isNotBlank()) "${entry.oldStatus}→${entry.status}$konfSuffix" else "→${entry.status}$konfSuffix"
                         "same" -> "✓ Sama"
-                        else -> "Baru"
+                        "protected" -> "Terkunci"
+                        "blocked" -> "Tolak alur"
+                        else -> "Tidak ada"
                     }
                     val badgeCol = when (entry.matchState) {
                         "update" -> "#047857"
                         "same" -> "#475569"
-                        else -> "#1D4ED8"
+                        "protected" -> "#B45309"
+                        "blocked" -> "#C2410C"
+                        else -> "#B91C1C"
                     }
                     top.addView(TextView(this).apply {
                         text = badgeTxt

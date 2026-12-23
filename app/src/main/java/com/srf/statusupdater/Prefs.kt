@@ -22,15 +22,29 @@ data class PendingUpdate(
     val orderId: String = "",
     val platform: String = "",
     val status: String = "",
+    val oldStatus: String = "",
     val toko: String = "",
     val resi: String = "",
     val variasi: String = "",
     val waktu: Long = System.currentTimeMillis()
 )
 
+data class RecentUpdate(
+    val orderId: String = "",
+    val platform: String = "",
+    val toko: String = "",
+    val resi: String = "",
+    val variasi: String = "",
+    val oldStatus: String = "",
+    val newStatus: String = "",
+    val hasil: String = "Tersinkron",
+    val waktu: Long = System.currentTimeMillis()
+)
+
 object Prefs {
     private const val NAME = "srf_status_updater_prefs"
     private const val CACHE_FILE = "cache_paket.json"
+    private const val RECENT_FILE = "recent_updates.json"
     const val DEFAULT_APP_URL =
         "https://script.google.com/macros/s/AKfycbzNiMVVjjj-rPXejrwoTE2w3mwWAUBKNZ2t8I-bxV02s5eOUR9xxQfZhrJC3O-7BMOL/exec"
 
@@ -39,6 +53,9 @@ object Prefs {
     private const val K_PLATFORM = "selected_platform"
     private const val K_PILL_MODE = "pill_mode" // seller | all
     private const val K_DARK_THEME = "dark_theme"
+    private const val K_OVERLAY_ALPHA = "overlay_alpha"
+    private const val K_OVERLAY_X = "overlay_x"
+    private const val K_OVERLAY_Y = "overlay_y"
     private const val K_QUEUE = "pending_queue_json"
     private const val K_LAST_SYNC = "last_sync_ts"
     private const val K_SKIPPED = "skipped_dupes"
@@ -46,6 +63,7 @@ object Prefs {
     private val gson = Gson()
     private fun sp(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     private fun cacheFile(ctx: Context) = File(ctx.filesDir, CACHE_FILE)
+    private fun recentFile(ctx: Context) = File(ctx.filesDir, RECENT_FILE)
 
     fun getAppUrl(ctx: Context): String =
         sp(ctx).getString(K_URL, DEFAULT_APP_URL)?.trim().orEmpty().ifBlank { DEFAULT_APP_URL }
@@ -59,14 +77,22 @@ object Prefs {
         sp(ctx).getString(K_PLATFORM, "Shopee")?.trim().orEmpty().ifBlank { "Shopee" }
     fun setSelectedPlatform(ctx: Context, platform: String) = sp(ctx).edit().putString(K_PLATFORM, platform).apply()
 
-    // "seller" (Khusus Seller Center) | "all" (Semua Aplikasi)
     fun getPillMode(ctx: Context): String =
         sp(ctx).getString(K_PILL_MODE, "seller")?.trim().orEmpty().ifBlank { "seller" }
     fun setPillMode(ctx: Context, mode: String) = sp(ctx).edit().putString(K_PILL_MODE, mode).apply()
 
-    // false = Terang, true = Gelap
     fun isDarkTheme(ctx: Context): Boolean = sp(ctx).getBoolean(K_DARK_THEME, false)
     fun setDarkTheme(ctx: Context, dark: Boolean) = sp(ctx).edit().putBoolean(K_DARK_THEME, dark).apply()
+
+    fun getOverlayAlpha(ctx: Context): Float =
+        sp(ctx).getFloat(K_OVERLAY_ALPHA, 0.90f).coerceIn(0.35f, 1.0f)
+    fun setOverlayAlpha(ctx: Context, alpha: Float) =
+        sp(ctx).edit().putFloat(K_OVERLAY_ALPHA, alpha.coerceIn(0.35f, 1.0f)).apply()
+
+    fun getOverlayX(ctx: Context): Int = sp(ctx).getInt(K_OVERLAY_X, -1)
+    fun getOverlayY(ctx: Context): Int = sp(ctx).getInt(K_OVERLAY_Y, -1)
+    fun setOverlayPos(ctx: Context, x: Int, y: Int) =
+        sp(ctx).edit().putInt(K_OVERLAY_X, x).putInt(K_OVERLAY_Y, y).apply()
 
     fun getLastSyncTs(ctx: Context): Long = sp(ctx).getLong(K_LAST_SYNC, 0L)
     fun setLastSyncTs(ctx: Context, ts: Long) = sp(ctx).edit().putLong(K_LAST_SYNC, ts).apply()
@@ -74,7 +100,6 @@ object Prefs {
     fun getSkippedDupes(ctx: Context): Int = sp(ctx).getInt(K_SKIPPED, 0)
     fun setSkippedDupes(ctx: Context, n: Int) = sp(ctx).edit().putInt(K_SKIPPED, n).apply()
 
-    // Simpan cache di file internal (TANPA batas 800 baris — sanggup ribuan resi!)
     fun getCache(ctx: Context): List<UpdatedItem> {
         return runCatching {
             val f = cacheFile(ctx)
@@ -105,5 +130,33 @@ object Prefs {
 
     fun clearPendingQueue(ctx: Context) {
         sp(ctx).edit().putString(K_QUEUE, "[]").apply()
+    }
+
+    fun getRecentUpdates(ctx: Context): List<RecentUpdate> {
+        return runCatching {
+            val f = recentFile(ctx)
+            if (!f.exists()) return emptyList()
+            val raw = f.readText()
+            val type = object : TypeToken<List<RecentUpdate>>() {}.type
+            gson.fromJson<List<RecentUpdate>>(raw, type) ?: emptyList()
+        }.getOrDefault(emptyList())
+    }
+
+    fun recordRecentUpdates(ctx: Context, newItems: List<RecentUpdate>) {
+        if (newItems.isEmpty()) return
+        runCatching {
+            val existing = getRecentUpdates(ctx).toMutableList()
+            val newKeys = newItems.map { "${it.orderId.uppercase()}|${it.newStatus}" }.toSet()
+            existing.removeAll { "${it.orderId.uppercase()}|${it.newStatus}" in newKeys }
+            val merged = (newItems + existing).take(300)
+            recentFile(ctx).writeText(gson.toJson(merged))
+        }
+    }
+
+    fun clearRecentUpdates(ctx: Context) {
+        runCatching {
+            val f = recentFile(ctx)
+            if (f.exists()) f.delete()
+        }
     }
 }

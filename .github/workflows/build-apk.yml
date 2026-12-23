@@ -28,6 +28,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SRF-Floating-v2.0.2-Debug
+          name: SRF-Floating-v2.0.5-Debug
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 30

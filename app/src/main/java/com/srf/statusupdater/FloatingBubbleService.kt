@@ -1,5 +1,6 @@
 package com.srf.statusupdater
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,9 +14,11 @@ import android.os.Build
 import android.os.IBinder
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
@@ -27,17 +30,22 @@ import kotlinx.coroutines.launch
 class FloatingBubbleService : Service(), OrderCollector.Listener {
 
     private lateinit var wm: WindowManager
-    private var barView: LinearLayout? = null
-    private var pillBgView: LinearLayout? = null
+    private lateinit var windowLp: WindowManager.LayoutParams
+    private var rootView: LinearLayout? = null
+    private var panelView: LinearLayout? = null
+    private var miniRow: LinearLayout? = null
+    private var sessionListContainer: LinearLayout? = null
     private var netMonitor: NetworkMonitor? = null
 
-    private var statusBtn: TextView? = null
-    private var netDot: View? = null
-    private var countTv: TextView? = null
     private var playBtn: TextView? = null
-    private var syncBtn: TextView? = null
+    private var expandBtn: TextView? = null
+    private var statusBtn: TextView? = null
+    private var sessionHeaderTv: TextView? = null
     private var msgTv: TextView? = null
+    private var syncBtn: TextView? = null
+    private var alphaChipViews = ArrayList<Pair<Float, TextView>>()
 
+    private var isPanelOpen = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onCreate() {
@@ -55,7 +63,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             scope.launch { OrderCollector.setOnline(online) }
         }.also { it.start() }
 
-        createPillBar()
+        createFloatingUi()
         refreshUi()
     }
 
@@ -72,8 +80,8 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         netMonitor = null
         stopService(Intent(this, OcrCaptureService::class.java))
         scope.cancel()
-        barView?.let { runCatching { wm.removeView(it) } }
-        barView = null
+        rootView?.let { runCatching { wm.removeView(it) } }
+        rootView = null
         super.onDestroy()
     }
 
@@ -88,7 +96,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             )
             val n = Notification.Builder(this, chId)
                 .setContentTitle("SRF Floating aktif")
-                .setContentText("Kapsul otomatis tampil di Seller Center.")
+                .setContentText("Ketuk ▶ mini di Seller Center.")
                 .setSmallIcon(R.drawable.ic_launcher_fg)
                 .build()
             startForeground(101, n)
@@ -110,166 +118,315 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         else
             @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
 
-    private fun createPillBar() {
-        val container = LinearLayout(this).apply {
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachDrag(view: View) {
+        var initX = 0
+        var initY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+
+        view.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initX = windowLp.x
+                    initY = windowLp.y
+                    touchX = ev.rawX
+                    touchY = ev.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (ev.rawX - touchX).toInt()
+                    val dy = (ev.rawY - touchY).toInt()
+                    if (Math.abs(dx) > dp(4) || Math.abs(dy) > dp(4)) moved = true
+                    if (moved) {
+                        val dm = resources.displayMetrics
+                        windowLp.x = (initX + dx).coerceIn(0, (dm.widthPixels - dp(90)).coerceAtLeast(0))
+                        windowLp.y = (initY + dy).coerceIn(dp(28), (dm.heightPixels - dp(120)).coerceAtLeast(dp(28)))
+                        rootView?.let { runCatching { wm.updateViewLayout(it, windowLp) } }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (moved) {
+                        Prefs.setOverlayPos(this, windowLp.x, windowLp.y)
+                    } else {
+                        view.performClick()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun createFloatingUi() {
+        val dm = resources.displayMetrics
+        val savedX = Prefs.getOverlayX(this)
+        val savedY = Prefs.getOverlayY(this)
+        val startX = if (savedX >= 0) savedX else (dm.widthPixels - dp(140)).coerceAtLeast(dp(12))
+        val startY = if (savedY >= 0) savedY else (dm.heightPixels / 2 - dp(40)).coerceAtLeast(dp(80))
+
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(10), dp(4), dp(10), dp(2))
-            alpha = 1.0f
+            gravity = Gravity.END
+            alpha = Prefs.getOverlayAlpha(this@FloatingBubbleService)
         }
 
-        // Full-width bottom capsule — NEVER clips buttons on any phone screen!
-        val pill = LinearLayout(this).apply {
+        // Expandable Session Panel (Buka/Tutup — displays all captured IDs + total + transparency + actions!)
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            elevation = dp(12).toFloat()
+            layoutParams = LinearLayout.LayoutParams(dp(268), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
+            visibility = View.GONE
+        }
+        panelView = panel
+
+        // Panel Header
+        val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            elevation = dp(10).toFloat()
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
         }
-        pillBgView = pill
-
         val btnStatus = TextView(this).apply {
-            text = "SHP • Transit ▾"
+            text = "TT • Transit ▾"
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
-            setSingleLine(true)
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            setPadding(dp(9), dp(5), dp(9), dp(5))
             setOnClickListener {
                 val list = OrderIdExtractor.ALL_STATUSES
                 val idx = list.indexOf(OrderCollector.activeStatus)
                 val next = list[(idx + 1) % list.size]
                 OrderCollector.setStatus(next)
                 Prefs.setSelectedStatus(this@FloatingBubbleService, next)
-                OrderCollector.setMessage("Target: $next • ketuk ▶ untuk scan")
+                OrderCollector.setMessage("Target status: $next")
             }
         }
         statusBtn = btnStatus
-        pill.addView(btnStatus)
-
-        val dot = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
-                marginStart = dp(8)
-                marginEnd = dp(4)
-            }
-        }
-        netDot = dot
-        pill.addView(dot)
-
-        val tvCount = TextView(this).apply {
-            text = "0 baru"
-            textSize = 11.5f
+        hdr.addView(btnStatus)
+        hdr.addView(Space(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        hdr.addView(TextView(this).apply {
+            text = "×"
+            textSize = 15f
             setTypeface(null, Typeface.BOLD)
-            setSingleLine(true)
-            setPadding(dp(4), dp(4), dp(6), dp(4))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            setOnLongClickListener {
-                OrderCollector.clear()
-                true
-            }
-        }
-        countTv = tvCount
-        pill.addView(tvCount)
-
-        // Flexible spacer pushes action buttons cleanly to the right edge
-        pill.addView(Space(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        })
-
-        val btnPlay = TextView(this).apply {
-            text = "▶"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            minWidth = dp(42)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(6) }
-            setOnClickListener { toggleRecording() }
-        }
-        playBtn = btnPlay
-        pill.addView(btnPlay)
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            setOnClickListener {
+                isPanelOpen = false
+                refreshUi()
+            }
+        })
+        panel.addView(hdr)
 
-        val btnSync = TextView(this).apply {
-            text = "Sync"
+        // Session Total & Live Status
+        val tvSessionHdr = TextView(this).apply {
+            text = "Terbaca di sesi: 0 ID"
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = roundedBg("#1D4ED8", 16)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            setOnClickListener { scope.launch { flushQueue(isAuto = false) } }
-            setOnLongClickListener { stopSelf(); true }
         }
-        syncBtn = btnSync
-        pill.addView(btnSync)
-
-        container.addView(pill)
+        sessionHeaderTv = tvSessionHdr
+        panel.addView(tvSessionHdr)
 
         val tvMsg = TextView(this).apply {
-            text = "Siap • Ketuk ▶ untuk mulai baca ID"
+            text = "Ketuk ▶ lalu scroll ke bawah"
             textSize = 10f
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        msgTv = tvMsg
+        panel.addView(tvMsg)
+
+        // Scrollable captured IDs list
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(128)).apply {
+                bottomMargin = dp(8)
+            }
+            background = roundedBg("#F1F5F9", 8, "#CBD5E1", 1)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sessionListContainer = listBox
+        scroll.addView(listBox)
+        panel.addView(scroll)
+
+        // Transparency quick selector (50% | 70% | 85% | 100%)
+        val alphaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        alphaRow.addView(TextView(this).apply {
+            text = "Transparan:"
+            textSize = 9.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#64748B"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(5)
+            }
+        })
+        alphaChipViews.clear()
+        listOf(0.50f to "50%", 0.70f to "70%", 0.85f to "85%", 1.0f to "100%").forEach { (valAlpha, label) ->
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 9.5f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(4), dp(6), dp(4))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(3)
+                }
+                setOnClickListener {
+                    Prefs.setOverlayAlpha(this@FloatingBubbleService, valAlpha)
+                    refreshUi()
+                }
+            }
+            alphaChipViews.add(valAlpha to chip)
+            alphaRow.addView(chip)
+        }
+        panel.addView(alphaRow)
+
+        // Action Buttons: Reset | Cocokkan | Sync
+        val actRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        actRow.addView(TextView(this).apply {
+            text = "Reset"
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#B91C1C"))
+            background = roundedBg("#FEE2E2", 9)
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+                marginEnd = dp(5)
+            }
+            setOnClickListener { OrderCollector.clearSession() }
+        })
+        actRow.addView(TextView(this).apply {
+            text = "Cocokkan"
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = roundedBg("#E60F172A", 12)
-            setPadding(dp(10), dp(3), dp(10), dp(3))
+            background = roundedBg("#16A34A", 9)
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f).apply {
+                marginEnd = dp(5)
+            }
+            setOnClickListener {
+                OrderCollector.setRecordingState(false)
+                OrderCollector.commitSessionToLocal()
+            }
+        })
+        val btnSync = TextView(this).apply {
+            text = "Sync"
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = roundedBg("#1D4ED8", 9)
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f)
+            setOnClickListener { scope.launch { flushQueue(isAuto = false) } }
+        }
+        syncBtn = btnSync
+        actRow.addView(btnSync)
+        panel.addView(actRow)
+
+        root.addView(panel)
+
+        // Compact Draggable Mini Pill (NEVER blocks bottom nav!)
+        val mini = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(5), dp(8), dp(5))
+            elevation = dp(10).toFloat()
+            background = roundedBg("#E60F172A", 99, "#475569", 1)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4) }
+            )
         }
-        msgTv = tvMsg
-        container.addView(tvMsg)
+        miniRow = mini
 
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
+        val btnPlay = TextView(this).apply {
+            text = "▶"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = roundedBg("#16A34A", 99)
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(6) }
+            setOnClickListener { toggleRecording() }
+        }
+        playBtn = btnPlay
+        mini.addView(btnPlay)
+
+        val btnExpand = TextView(this).apply {
+            text = "TT • 0 ▾"
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedBg("#334155", 99)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setOnClickListener {
+                isPanelOpen = !isPanelOpen
+                refreshUi()
+            }
+        }
+        expandBtn = btnExpand
+        mini.addView(btnExpand)
+
+        attachDrag(mini)
+        attachDrag(btnExpand)
+        root.addView(mini)
+
+        windowLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = dp(10)
+            gravity = Gravity.TOP or Gravity.START
+            x = startX
+            y = startY
         }
 
-        barView = container
-        runCatching { wm.addView(container, lp) }
+        rootView = root
+        runCatching { wm.addView(root, windowLp) }
     }
 
     private fun toggleRecording() {
         val next = !OrderCollector.isRecording
-        if (next && OrderCollector.activePlatform == "TikTok" && !OcrCaptureService.isRunning) {
-            OrderCollector.setMessage("Meminta izin OCR lokal TikTok...")
+        if (next && SrfAccessibilityService.instance == null) {
+            OrderCollector.setMessage("Aktifkan Aksesibilitas SRF Floating dulu")
+            isPanelOpen = true
+            refreshUi()
+            return
+        }
+        // On Android 11+ (API 30+), TikTok OCR runs silently via AccessibilityService.takeScreenshot()!
+        if (next && OrderCollector.activePlatform == "TikTok" && Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !OcrCaptureService.isRunning) {
+            OrderCollector.setMessage("Meminta izin OCR TikTok...")
             val intent = Intent(this, ScreenCapturePermissionActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)
             return
         }
-        if (next && OrderCollector.activePlatform != "TikTok" && SrfAccessibilityService.instance == null) {
-            OrderCollector.setMessage("Aktifkan Aksesibilitas SRF Floating dulu")
-            return
-        }
         OrderCollector.setRecordingState(next)
-        if (next && OrderCollector.activePlatform != "TikTok") {
+        if (next) {
             SrfAccessibilityService.scanNow()
         }
     }
@@ -286,12 +443,13 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         if (queue.isEmpty()) {
             if (!isAuto) {
                 OrderCollector.setSendingState(true)
-                OrderCollector.setMessage("Menarik semua data Sheet...")
+                OrderCollector.setMessage("Menarik cache penuh...")
                 when (val cr = SheetApiClient.fetchFullCache(url)) {
                     is SheetApiClient.CacheResult.Ok -> {
                         Prefs.saveCache(this, cr.items)
+                        OrderCollector.invalidateCacheIndex()
                         Prefs.setLastSyncTs(this, System.currentTimeMillis())
-                        OrderCollector.setMessage("Cache penuh: ${cr.items.size} pesanan")
+                        OrderCollector.setMessage("Cache latar: ${cr.items.size} data siap")
                     }
                     is SheetApiClient.CacheResult.Err -> OrderCollector.setMessage(cr.message)
                 }
@@ -301,7 +459,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         }
 
         OrderCollector.setSendingState(true)
-        OrderCollector.setMessage("Sinkron ${queue.size} pesanan...")
+        OrderCollector.setMessage("Sync ${queue.size} pesanan...")
 
         val groups = queue.groupBy { it.platform to it.status }
         val remaining = queue.toMutableList()
@@ -314,6 +472,23 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             when (val res = SheetApiClient.sendStatusUpdate(url, pf, "", st, ids)) {
                 is SheetApiClient.Result.Ok -> {
                     val sentSet = ids.map { it.uppercase() }.toSet()
+                    val now = System.currentTimeMillis()
+                    val syncedLogs = items
+                        .distinctBy { it.orderId.uppercase() }
+                        .map {
+                            RecentUpdate(
+                                orderId = it.orderId,
+                                platform = it.platform,
+                                toko = it.toko,
+                                resi = it.resi,
+                                variasi = it.variasi,
+                                oldStatus = it.oldStatus,
+                                newStatus = it.status,
+                                hasil = "Tersinkron",
+                                waktu = now
+                            )
+                        }
+                    Prefs.recordRecentUpdates(this, syncedLogs)
                     remaining.removeAll { it.platform == pf && it.status == st && it.orderId.uppercase() in sentSet }
                     totalSent += ids.size
                 }
@@ -329,11 +504,12 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             when (val cr = SheetApiClient.fetchFullCache(url)) {
                 is SheetApiClient.CacheResult.Ok -> {
                     Prefs.saveCache(this, cr.items)
+                    OrderCollector.invalidateCacheIndex()
                     Prefs.setLastSyncTs(this, System.currentTimeMillis())
                 }
                 is SheetApiClient.CacheResult.Err -> {}
             }
-            OrderCollector.setMessage("Sync $totalSent selesai" + if (remaining.isNotEmpty()) " • sisa ${remaining.size}" else "")
+            OrderCollector.setMessage("✓ Sync $totalSent selesai" + if (remaining.isNotEmpty()) " • sisa ${remaining.size}" else "")
         } else if (lastErr.isNotEmpty()) {
             OrderCollector.setMessage(lastErr)
         }
@@ -348,46 +524,140 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
     private fun refreshUi() {
         val pillMode = Prefs.getPillMode(this)
         val shouldShow = (pillMode == "all") || OrderCollector.isInSellerCenter
-        barView?.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        rootView?.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        val currentAlpha = Prefs.getOverlayAlpha(this)
+        rootView?.alpha = currentAlpha
 
         val dark = Prefs.isDarkTheme(this)
-        pillBgView?.background = roundedBg(
-            if (dark) "#1E293B" else "#FFFFFF",
-            24,
-            if (dark) "#475569" else "#CBD5E1",
-            1
-        )
+        val panelBg = if (dark) "#0F172A" else "#FFFFFF"
+        val panelBorder = if (dark) "#475569" else "#CBD5E1"
+        val textCol = Color.parseColor(if (dark) "#F8FAFC" else "#0F172A")
+        val subCol = Color.parseColor(if (dark) "#94A3B8" else "#64748B")
+
+        panelView?.background = roundedBg(panelBg, 16, panelBorder, 1)
+        panelView?.visibility = if (isPanelOpen) View.VISIBLE else View.GONE
+
+        val pfShort = when (OrderCollector.activePlatform) {
+            "TikTok" -> "TT"
+            "Lazada" -> "LZD"
+            else -> "SHP"
+        }
+        val sessionItems = OrderCollector.sessionSnapshot()
+        val sessionCnt = sessionItems.size
+        val qCnt = OrderCollector.queueCount()
+
         statusBtn?.apply {
-            setTextColor(Color.parseColor(if (dark) "#F8FAFC" else "#0F172A"))
-            background = roundedBg(
-                if (dark) "#0F172A" else "#F1F5F9",
-                16,
-                if (dark) "#475569" else "#CBD5E1",
-                1
-            )
-            val pfShort = when (OrderCollector.activePlatform) {
-                "TikTok" -> "TT"
-                "Lazada" -> "LZD"
-                else -> "SHP"
-            }
+            setTextColor(textCol)
+            background = roundedBg(if (dark) "#1E293B" else "#F1F5F9", 10, panelBorder, 1)
             text = "$pfShort • ${OrderCollector.activeStatus} ▾"
         }
 
-        netDot?.background = roundedBg(if (OrderCollector.isOnline) "#10B981" else "#F59E0B", 99)
-
-        val cnt = OrderCollector.queueCount()
-        countTv?.text = "$cnt baru"
-        countTv?.setTextColor(Color.parseColor(if (dark) "#F8FAFC" else "#0F172A"))
-
         val rec = OrderCollector.isRecording
         playBtn?.text = if (rec) "⏸" else "▶"
-        playBtn?.background = roundedBg(if (rec) "#DC2626" else "#16A34A", 16)
+        playBtn?.background = roundedBg(if (rec) "#DC2626" else "#16A34A", 99)
+
+        expandBtn?.text = "$pfShort • $sessionCnt" + if (isPanelOpen) " ▴" else " ▾"
+
+        val updCnt = sessionItems.count { it.matchState != "same" }
+        val sameCnt = sessionItems.count { it.matchState == "same" }
+        sessionHeaderTv?.text = "Sesi: $sessionCnt ID ($updCnt update • $sameCnt sama)"
+        sessionHeaderTv?.setTextColor(textCol)
+
+        msgTv?.text = OrderCollector.lastMessage
+        msgTv?.setTextColor(subCol)
+
+        sessionListContainer?.let { box ->
+            box.removeAllViews()
+            if (sessionItems.isEmpty()) {
+                box.addView(TextView(this).apply {
+                    text = "Belum ada ID terbaca.\nTekan ▶ lalu geser ke bawah."
+                    textSize = 10f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#64748B"))
+                    setPadding(dp(4), dp(18), dp(4), dp(18))
+                })
+            } else {
+                sessionItems.forEachIndexed { idx, entry ->
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        val bgHex = when (entry.matchState) {
+                            "update" -> "#ECFDF5"
+                            "same" -> "#F1F5F9"
+                            else -> "#EFF6FF"
+                        }
+                        val strokeHex = when (entry.matchState) {
+                            "update" -> "#86EFAC"
+                            "same" -> "#CBD5E1"
+                            else -> "#93C5FD"
+                        }
+                        background = roundedBg(bgHex, 8, strokeHex, 1)
+                        setPadding(dp(7), dp(5), dp(7), dp(5))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(4) }
+                    }
+                    val top = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    top.addView(TextView(this).apply {
+                        text = "${sessionItems.size - idx}. ${entry.orderId}"
+                        textSize = 10f
+                        setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#0F172A"))
+                        setSingleLine(true)
+                        ellipsize = TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    val badgeTxt = when (entry.matchState) {
+                        "update" -> if (entry.oldStatus.isNotBlank()) "${entry.oldStatus}→${entry.status}" else "→${entry.status}"
+                        "same" -> "✓ Sama"
+                        else -> "Baru"
+                    }
+                    val badgeCol = when (entry.matchState) {
+                        "update" -> "#047857"
+                        "same" -> "#475569"
+                        else -> "#1D4ED8"
+                    }
+                    top.addView(TextView(this).apply {
+                        text = badgeTxt
+                        textSize = 9f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor(badgeCol))
+                        setPadding(dp(5), 0, 0, 0)
+                    })
+                    card.addView(top)
+
+                    val meta = listOf(entry.toko, entry.sku, entry.variasi)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" • ")
+                    if (meta.isNotBlank()) {
+                        card.addView(TextView(this).apply {
+                            text = meta
+                            textSize = 9.5f
+                            setTextColor(Color.parseColor("#334155"))
+                            setSingleLine(true)
+                            ellipsize = TextUtils.TruncateAt.END
+                            setPadding(0, dp(1), 0, 0)
+                        })
+                    }
+                    box.addView(card)
+                }
+            }
+        }
+
+        alphaChipViews.forEach { (valAlpha, tv) ->
+            val act = Math.abs(valAlpha - currentAlpha) < 0.05f
+            tv.setTextColor(if (act) Color.WHITE else Color.parseColor("#475569"))
+            tv.background = roundedBg(if (act) "#16A34A" else "#E2E8F0", 6)
+        }
 
         syncBtn?.isEnabled = !OrderCollector.isSending
         syncBtn?.alpha = if (OrderCollector.isSending) 0.6f else 1f
-        msgTv?.text = OrderCollector.lastMessage
+        syncBtn?.text = if (qCnt > 0) "Sync ($qCnt)" else "Sync"
 
-        barView?.requestLayout()
-        barView?.invalidate()
+        rootView?.requestLayout()
+        rootView?.invalidate()
     }
 }

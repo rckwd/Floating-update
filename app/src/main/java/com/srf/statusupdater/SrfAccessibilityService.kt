@@ -1,10 +1,16 @@
 package com.srf.statusupdater
 
 import android.accessibilityservice.AccessibilityService
+import android.graphics.Bitmap
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.util.concurrent.atomic.AtomicBoolean
 
 class SrfAccessibilityService : AccessibilityService() {
@@ -19,13 +25,20 @@ class SrfAccessibilityService : AccessibilityService() {
     private var bgThread: HandlerThread? = null
     private var bgHandler: Handler? = null
     private val scanning = AtomicBoolean(false)
+    private val ocrBusy = AtomicBoolean(false)
+    private var lastOcrTs = 0L
+    private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (OrderCollector.isRecording && OrderCollector.isInSellerCenter) {
-                scheduleScan()
+                if (OrderCollector.activePlatform == "TikTok" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runTikTokSilentOcr()
+                } else {
+                    scheduleScan()
+                }
             }
-            bgHandler?.postDelayed(this, 900L)
+            bgHandler?.postDelayed(this, 1150L)
         }
     }
 
@@ -45,6 +58,7 @@ class SrfAccessibilityService : AccessibilityService() {
         bgThread?.quitSafely()
         bgHandler = null
         bgThread = null
+        runCatching { recognizer.close() }
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -58,15 +72,79 @@ class SrfAccessibilityService : AccessibilityService() {
         if (pf != null) {
             OrderCollector.setInSellerCenter(true)
             OrderCollector.setPlatform(pf)
-            scheduleScan()
+            if (OrderCollector.isRecording) {
+                if (pf == "TikTok" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runTikTokSilentOcr()
+                } else {
+                    scheduleScan()
+                }
+            }
         } else if (pkg != packageName) {
-            // Keluar dari Seller Center (ke Home, WhatsApp, dll.) -> auto-sembunyikan kapsul
             if (OrderCollector.isInSellerCenter) {
                 OrderCollector.setInSellerCenter(false)
                 if (OrderCollector.isRecording) {
                     OrderCollector.setRecordingState(false)
                 }
             }
+        }
+    }
+
+    private fun runTikTokSilentOcr() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val now = System.currentTimeMillis()
+        if (now - lastOcrTs < 1100L) return
+        if (!ocrBusy.compareAndSet(false, true)) return
+        lastOcrTs = now
+
+        runCatching {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val hwBuffer = screenshot.hardwareBuffer
+                        val colorSpace = screenshot.colorSpace
+                        try {
+                            val hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                            val swBmp = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
+                            hwBmp?.recycle()
+                            hwBuffer.close()
+                            if (swBmp == null) {
+                                ocrBusy.set(false)
+                                return
+                            }
+                            val input = InputImage.fromBitmap(swBmp, 0)
+                            recognizer.process(input)
+                                .addOnSuccessListener { result ->
+                                    val lines = result.textBlocks
+                                        .flatMap { b -> b.lines.map { it.text.trim() } }
+                                        .filter { it.isNotEmpty() }
+                                    val detected = OrderIdExtractor.detectStatusFromLines(lines, emptyList(), "TikTok")
+                                    if (detected != null && detected != OrderCollector.activeStatus) {
+                                        OrderCollector.setStatus(detected)
+                                    }
+                                    val ids = OrderIdExtractor.extract(lines, "TikTok")
+                                    if (ids.isNotEmpty()) {
+                                        OrderCollector.addIds(ids)
+                                    }
+                                }
+                                .addOnCompleteListener {
+                                    runCatching { swBmp.recycle() }
+                                    ocrBusy.set(false)
+                                }
+                        } catch (_: Throwable) {
+                            runCatching { hwBuffer.close() }
+                            ocrBusy.set(false)
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        ocrBusy.set(false)
+                    }
+                }
+            )
+        }.onFailure {
+            ocrBusy.set(false)
         }
     }
 
@@ -102,11 +180,8 @@ class SrfAccessibilityService : AccessibilityService() {
             val ids = OrderIdExtractor.extract(lines, platform)
             if (ids.isNotEmpty()) {
                 OrderCollector.addIds(ids)
-            } else if (OrderCollector.queueCount() == 0) {
-                OrderCollector.setMessage("Scan ${lines.size} teks • 0 ID")
             }
         } catch (_: Throwable) {
-            // Hindari crash/ANR bila node sudah kedaluwarsa saat scroll cepat
         } finally {
             scanning.set(false)
         }

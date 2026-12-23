@@ -39,6 +39,7 @@ class MainActivity : Activity(), OrderCollector.Listener {
     private var netMonitor: NetworkMonitor? = null
 
     private var activeTab = "ringkasan" // ringkasan | antrean | pengaturan
+    private var feedMode = "updates" // updates | cache
     private var statusFilter = "Semua"
     private var storeFilter = "Semua"
     private var searchQuery = ""
@@ -206,7 +207,7 @@ class MainActivity : Activity(), OrderCollector.Listener {
             setTextColor(Color.parseColor(p.text))
         })
         titleCol.addView(TextView(this).apply {
-            text = "v2.0.2 • Support Resi Floating"
+            text = "v2.0.5 • Support Resi Floating"
             textSize = 10f
             setTextColor(Color.parseColor(p.subText))
         })
@@ -346,13 +347,13 @@ class MainActivity : Activity(), OrderCollector.Listener {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         scLeft.addView(TextView(this).apply {
-            text = if (queue.isNotEmpty()) "${queue.size} perubahan menunggu sinyal" else "${cache.size} pesanan di cache lokal"
+            text = if (queue.isNotEmpty()) "${queue.size} update menunggu sinyal" else "Cache latar: ${cache.size} data siap"
             textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(p.text))
         })
         scLeft.addView(TextView(this).apply {
-            text = if (queue.isNotEmpty()) "Aman di lokal • Auto-sync saat Online" else "Sinkron penuh terakhir: ${formatTime(lastTs)}"
+            text = if (queue.isNotEmpty()) "Cek lokal cepat • Auto-sync saat Online" else "Cek duplikat lokal • Sync terakhir: ${formatTime(lastTs)}"
             textSize = 10f
             setTextColor(Color.parseColor(p.subText))
             setPadding(0, dp(2), 0, 0)
@@ -430,7 +431,7 @@ class MainActivity : Activity(), OrderCollector.Listener {
         }
         statuses.forEachIndexed { idx, st ->
             val cnt = storeScoped.count { it.status.equals(st, ignoreCase = true) }
-            val act = statusFilter == st
+            val act = feedMode == "cache" && statusFilter == st
             val cell = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = bg(if (act) p.accentSoft else p.surface, 12, if (act) p.accent else p.border, if (act) 2 else 1)
@@ -442,7 +443,13 @@ class MainActivity : Activity(), OrderCollector.Listener {
                 }
                 layoutParams = gp
                 setOnClickListener {
-                    statusFilter = if (statusFilter == st) "Semua" else st
+                    if (feedMode == "cache" && statusFilter == st) {
+                        statusFilter = "Semua"
+                        feedMode = "updates"
+                    } else {
+                        statusFilter = st
+                        feedMode = "cache"
+                    }
                     rebuildScreen()
                 }
             }
@@ -462,9 +469,185 @@ class MainActivity : Activity(), OrderCollector.Listener {
         }
         col.addView(grid)
 
-        // Dynamic Order Feed container (updates live when typing search!)
+        // Clean 2-mode switcher: Update Terbaru (default) vs Cari Cache Lokal
+        val recentLogs = Prefs.getRecentUpdates(this)
+        val queueScoped = if (storeFilter == "Semua") queue else queue.filter {
+            it.toko.trim().ifBlank { "LAINNYA" }.equals(storeFilter, ignoreCase = true)
+        }
+        val recentScoped = if (storeFilter == "Semua") recentLogs else recentLogs.filter {
+            it.toko.trim().ifBlank { "LAINNYA" }.equals(storeFilter, ignoreCase = true)
+        }
+        val totalUpdates = queueScoped.size + recentScoped.size
+
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        listOf(
+            "updates" to "Update Terbaru ($totalUpdates)",
+            "cache" to "Cari Cache (${storeScoped.size})"
+        ).forEachIndexed { idx, (key, label) ->
+            val act = feedMode == key
+            modeRow.addView(TextView(this).apply {
+                text = label
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor(if (act) "#FFFFFF" else p.text))
+                background = bg(if (act) p.accent else p.surface, 10, if (act) p.accent else p.border)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = if (idx == 0) dp(6) else 0
+                }
+                setOnClickListener {
+                    feedMode = key
+                    if (key == "updates") statusFilter = "Semua"
+                    rebuildScreen()
+                }
+            })
+        }
+        col.addView(modeRow)
+
         val feedContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
+        if (feedMode == "updates") {
+            if (recentLogs.isNotEmpty()) {
+                val hdrUpdates = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+                hdrUpdates.addView(TextView(this).apply {
+                    text = "Hanya menampilkan pesanan yang disentuh SRF Floating"
+                    textSize = 10f
+                    setTextColor(Color.parseColor(p.subText))
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                hdrUpdates.addView(TextView(this).apply {
+                    text = "Bersihkan"
+                    textSize = 10f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#B45309"))
+                    setPadding(dp(8), dp(3), dp(8), dp(3))
+                    background = bg(if (Prefs.isDarkTheme(this@MainActivity)) "#29200A" else "#FFFBEB", 8, "#FDE68A")
+                    setOnClickListener {
+                        Prefs.clearRecentUpdates(this@MainActivity)
+                        rebuildScreen()
+                    }
+                })
+                col.addView(hdrUpdates)
+            }
+
+            if (queueScoped.isEmpty() && recentScoped.isEmpty()) {
+                feedContainer.addView(card(p).apply {
+                    addView(TextView(this@MainActivity).apply {
+                        text = "Belum ada update baru.\nCache latar (${cache.size} data) tetap aktif untuk cek duplikat cepat — buka Seller Center & tekan ▶."
+                        textSize = 11.5f
+                        gravity = Gravity.CENTER
+                        setTextColor(Color.parseColor(p.subText))
+                        setPadding(dp(10), dp(18), dp(10), dp(18))
+                    })
+                })
+            } else {
+                queueScoped.forEach { q ->
+                    val (stBg, stFg) = statusColors(q.status)
+                    val transition = if (q.oldStatus.isNotBlank() && !q.oldStatus.equals(q.status, ignoreCase = true)) {
+                        "${q.oldStatus} → ${q.status}"
+                    } else {
+                        "Baru → ${q.status}"
+                    }
+                    feedContainer.addView(card(p, strokeOverride = "#F59E0B").apply {
+                        val topRow = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                        }
+                        topRow.addView(makeLogoView(q.platform, 20))
+                        topRow.addView(TextView(this@MainActivity).apply {
+                            text = q.toko.ifBlank { q.platform }
+                            textSize = 11.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(Color.parseColor(p.text))
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        })
+                        topRow.addView(TextView(this@MainActivity).apply {
+                            text = transition
+                            textSize = 9.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(Color.parseColor(stFg))
+                            background = bg(stBg, 20)
+                            setPadding(dp(8), dp(2), dp(8), dp(2))
+                        })
+                        addView(topRow)
+                        addView(TextView(this@MainActivity).apply {
+                            text = q.orderId
+                            textSize = 12f
+                            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                            setTextColor(Color.parseColor(p.text))
+                            setPadding(0, dp(4), 0, dp(2))
+                        })
+                        addView(TextView(this@MainActivity).apply {
+                            text = "Antrean lokal ${formatTime(q.waktu)} • Menunggu sync"
+                            textSize = 10f
+                            setTextColor(Color.parseColor("#B45309"))
+                        })
+                    })
+                }
+
+                recentScoped.take(100).forEach { r ->
+                    val (stBg, stFg) = statusColors(r.newStatus)
+                    val transition = if (r.oldStatus.isNotBlank() && !r.oldStatus.equals(r.newStatus, ignoreCase = true)) {
+                        "${r.oldStatus} → ${r.newStatus}"
+                    } else {
+                        "→ ${r.newStatus}"
+                    }
+                    feedContainer.addView(card(p, strokeOverride = "#10B981").apply {
+                        val topRow = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                        }
+                        topRow.addView(makeLogoView(r.platform, 20))
+                        topRow.addView(TextView(this@MainActivity).apply {
+                            text = r.toko.ifBlank { r.platform }
+                            textSize = 11.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(Color.parseColor(p.text))
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        })
+                        topRow.addView(TextView(this@MainActivity).apply {
+                            text = transition
+                            textSize = 9.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(Color.parseColor(stFg))
+                            background = bg(stBg, 20)
+                            setPadding(dp(8), dp(2), dp(8), dp(2))
+                        })
+                        addView(topRow)
+                        addView(TextView(this@MainActivity).apply {
+                            text = r.orderId
+                            textSize = 12f
+                            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                            setTextColor(Color.parseColor(p.text))
+                            setPadding(0, dp(4), 0, dp(2))
+                        })
+                        val detail = listOf(r.resi, r.variasi).filter { it.isNotBlank() }.joinToString(" • ")
+                        addView(TextView(this@MainActivity).apply {
+                            text = "Tersinkron ${formatTime(r.waktu)}" + if (detail.isNotBlank()) " • $detail" else ""
+                            textSize = 10f
+                            setTextColor(Color.parseColor("#047857"))
+                        })
+                    })
+                }
+            }
+            col.addView(feedContainer)
+            return
+        }
+
+        // Cache mode: only shown when user intentionally taps 'Cari Cache' or a KPI card
         fun renderOrderFeed() {
             feedContainer.removeAllViews()
             val q = searchQuery.trim().lowercase()
@@ -535,9 +718,8 @@ class MainActivity : Activity(), OrderCollector.Listener {
             }
         }
 
-        // Live Search Bar
         val searchIn = EditText(this).apply {
-            hint = "Cari Order ID, Resi, Toko, atau Variasi..."
+            hint = if (statusFilter == "Semua") "Cari di cache (${storeScoped.size})..." else "Cari $statusFilter di cache..."
             setText(searchQuery)
             setTextColor(Color.parseColor(p.text))
             setHintTextColor(Color.parseColor(p.subText))
@@ -721,6 +903,39 @@ class MainActivity : Activity(), OrderCollector.Listener {
 
         col.addView(card(p).apply {
             addView(TextView(this@MainActivity).apply {
+                text = "Transparansi Floating"
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(p.text))
+                setPadding(0, 0, 0, dp(6))
+            })
+            val curAlpha = Prefs.getOverlayAlpha(this@MainActivity)
+            val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+            listOf(0.50f to "50%", 0.70f to "70%", 0.85f to "85%", 1.0f to "100%").forEachIndexed { idx, (valAlpha, label) ->
+                val act = Math.abs(valAlpha - curAlpha) < 0.05f
+                row.addView(TextView(this@MainActivity).apply {
+                    text = label
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor(if (act) "#FFFFFF" else p.text))
+                    background = bg(if (act) p.accent else p.surfaceAlt, 10, if (act) p.accent else p.border)
+                    setPadding(dp(6), dp(9), dp(6), dp(9))
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = if (idx < 3) dp(6) else 0
+                    }
+                    setOnClickListener {
+                        Prefs.setOverlayAlpha(this@MainActivity, valAlpha)
+                        OrderCollector.notifyStyleChanged()
+                        rebuildScreen()
+                    }
+                })
+            }
+            addView(row)
+        })
+
+        col.addView(card(p).apply {
+            addView(TextView(this@MainActivity).apply {
                 text = "Izin Android (Semua Merk HP)"
                 textSize = 12f
                 setTypeface(null, Typeface.BOLD)
@@ -799,7 +1014,7 @@ class MainActivity : Activity(), OrderCollector.Listener {
                 }
             })
             addView(TextView(this@MainActivity).apply {
-                text = "SRF Floating v2.0.2 • Bagian dari ekosistem SRF Connect & SRF V4. Khusus TikTok Shop memakai ML Kit OCR lokal di RAM (tanpa menyimpan gambar/video)."
+                text = "SRF Floating v2.0.5 • Bagian dari ekosistem SRF Connect & SRF V4. Khusus TikTok Shop memakai ML Kit OCR lokal di RAM (tanpa menyimpan gambar/video)."
                 textSize = 10f
                 setTextColor(Color.parseColor(p.subText))
                 setPadding(0, dp(8), 0, 0)
@@ -832,6 +1047,7 @@ class MainActivity : Activity(), OrderCollector.Listener {
             when (val cr = SheetApiClient.fetchFullCache(url)) {
                 is SheetApiClient.CacheResult.Ok -> {
                     Prefs.saveCache(this@MainActivity, cr.items)
+                        OrderCollector.invalidateCacheIndex()
                     Prefs.setLastSyncTs(this@MainActivity, System.currentTimeMillis())
                     Toast.makeText(this@MainActivity, "Sinkron penuh: ${cr.items.size} pesanan.", Toast.LENGTH_SHORT).show()
                 }

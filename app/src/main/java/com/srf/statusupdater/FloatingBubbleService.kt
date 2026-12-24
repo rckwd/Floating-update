@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -17,6 +18,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Space
@@ -39,13 +41,16 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
 
     private var playBtn: TextView? = null
     private var expandBtn: TextView? = null
-    private var statusBtn: TextView? = null
+    private var platformTv: TextView? = null
+    private var modeToggleBtn: TextView? = null
     private var sessionHeaderTv: TextView? = null
     private var msgTv: TextView? = null
     private var syncBtn: TextView? = null
+    private var statusChipViews = LinkedHashMap<String, TextView>()
     private var alphaChipViews = ArrayList<Pair<Float, TextView>>()
 
     private var isPanelOpen = false
+    private var syncConfirmUntil = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onCreate() {
@@ -54,8 +59,6 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         startForegroundNotification()
 
-        OrderCollector.setPlatform(Prefs.getSelectedPlatform(this))
-        OrderCollector.setStatus(Prefs.getSelectedStatus(this))
         OrderCollector.onAutoFlushRequested = { scope.launch { flushQueue(isAuto = true) } }
         OrderCollector.addListener(this)
 
@@ -96,10 +99,14 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             )
             val n = Notification.Builder(this, chId)
                 .setContentTitle("SRF Floating aktif")
-                .setContentText("Ketuk ▶ mini di Seller Center.")
+                .setContentText("Ketuk ▶ di pill untuk mulai baca ID pesanan.")
                 .setSmallIcon(R.drawable.ic_launcher_fg)
                 .build()
-            startForeground(101, n)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(101, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(101, n)
+            }
         }
     }
 
@@ -165,7 +172,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         val dm = resources.displayMetrics
         val savedX = Prefs.getOverlayX(this)
         val savedY = Prefs.getOverlayY(this)
-        val startX = if (savedX >= 0) savedX else (dm.widthPixels - dp(140)).coerceAtLeast(dp(12))
+        val startX = if (savedX >= 0) savedX else (dm.widthPixels - dp(165)).coerceAtLeast(dp(12))
         val startY = if (savedY >= 0) savedY else (dm.heightPixels / 2 - dp(40)).coerceAtLeast(dp(80))
 
         val root = LinearLayout(this).apply {
@@ -174,45 +181,59 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             alpha = Prefs.getOverlayAlpha(this@FloatingBubbleService)
         }
 
-        // Expandable Session Panel (Buka/Tutup — displays all captured IDs + total + transparency + actions!)
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(10), dp(10), dp(10))
             elevation = dp(12).toFloat()
-            layoutParams = LinearLayout.LayoutParams(dp(268), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(278), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(6)
             }
             visibility = View.GONE
         }
         panelView = panel
 
-        // Panel Header
+        // Header: Platform + AUTO/MANUAL toggle + Close
         val hdr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        val tvPf = TextView(this).apply {
+            text = "Shopee"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(2), 0, dp(6), 0)
+        }
+        platformTv = tvPf
+        hdr.addView(tvPf)
+
+        val btnMode = TextView(this).apply {
+            text = "AUTO"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            setOnClickListener {
+                val nextAuto = !OrderCollector.isAutoStatus
+                OrderCollector.setAutoMode(nextAuto)
+                if (nextAuto && SrfAccessibilityService.instance != null) {
+                    SrfAccessibilityService.scanNow()
+                }
+                refreshUi()
             }
         }
-        // Read-only auto-detected status (tidak bisa diklik manual agar tidak salah ubah!)
-        val btnStatus = TextView(this).apply {
-            text = "TT • Auto"
-            textSize = 11f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(dp(9), dp(5), dp(9), dp(5))
-            isClickable = false
-            isFocusable = false
-        }
-        statusBtn = btnStatus
-        hdr.addView(btnStatus)
+        modeToggleBtn = btnMode
+        hdr.addView(btnMode)
+
         hdr.addView(Space(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         hdr.addView(TextView(this).apply {
             text = "×"
-            textSize = 15f
+            textSize = 16f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#64748B"))
-            setPadding(dp(10), dp(2), dp(10), dp(2))
+            setPadding(dp(10), dp(2), dp(8), dp(2))
             setOnClickListener {
                 isPanelOpen = false
                 refreshUi()
@@ -220,63 +241,93 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         })
         panel.addView(hdr)
 
-        // Session Total & Live Status
+        // 2x3 Status Selector Chips (selalu bisa diklik untuk kunci Manual!)
+        val statusGrid = GridLayout(this).apply {
+            columnCount = 3
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        statusChipViews.clear()
+        OrderIdExtractor.ALL_STATUSES.forEachIndexed { idx, st ->
+            val chip = TextView(this).apply {
+                text = st
+                textSize = 10f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = 0
+                    columnSpec = GridLayout.spec(idx % 3, 1f)
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+                setOnClickListener {
+                    OrderCollector.selectManualStatus(st)
+                    refreshUi()
+                }
+            }
+            statusChipViews[st] = chip
+            statusGrid.addView(chip)
+        }
+        panel.addView(statusGrid)
+
+        // Session Summary & Live Status
         val tvSessionHdr = TextView(this).apply {
-            text = "Terbaca di sesi: 0 ID"
-            textSize = 11f
+            text = "Sesi: 0 ID"
+            textSize = 10.5f
             setTypeface(null, Typeface.BOLD)
         }
         sessionHeaderTv = tvSessionHdr
         panel.addView(tvSessionHdr)
 
         val tvMsg = TextView(this).apply {
-            text = "Ketuk ▶ lalu scroll ke bawah"
-            textSize = 10f
+            text = "Ketuk ▶ lalu scroll daftar pesanan"
+            textSize = 9.5f
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(2), 0, dp(6))
+            setPadding(0, dp(1), 0, dp(5))
         }
         msgTv = tvMsg
         panel.addView(tvMsg)
 
         // Scrollable captured IDs list
         val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(128)).apply {
-                bottomMargin = dp(8)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(116)).apply {
+                bottomMargin = dp(7)
             }
             background = roundedBg("#F1F5F9", 8, "#CBD5E1", 1)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(7), dp(5), dp(7), dp(5))
         }
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         sessionListContainer = listBox
         scroll.addView(listBox)
         panel.addView(scroll)
 
-        // Transparency quick selector (50% | 70% | 85% | 100%)
+        // Transparency quick selector
         val alphaRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
-            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(7) }
         }
         alphaRow.addView(TextView(this).apply {
-            text = "Transparan:"
-            textSize = 9.5f
+            text = "Opasitas:"
+            textSize = 9f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#64748B"))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(5)
-            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(4) }
         })
         alphaChipViews.clear()
         listOf(0.50f to "50%", 0.70f to "70%", 0.85f to "85%", 1.0f to "100%").forEach { (valAlpha, label) ->
             val chip = TextView(this).apply {
                 text = label
-                textSize = 9.5f
+                textSize = 9f
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setPadding(dp(6), dp(4), dp(6), dp(4))
+                setPadding(dp(5), dp(4), dp(5), dp(4))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = dp(3)
                 }
@@ -290,7 +341,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         }
         panel.addView(alphaRow)
 
-        // Action Buttons: Reset | Cocokkan | Sync
+        // Action Buttons: Reset | Simpan | Kirim
         val actRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -303,20 +354,20 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             setTextColor(Color.parseColor("#B91C1C"))
             background = roundedBg("#FEE2E2", 9)
             setPadding(dp(8), dp(7), dp(8), dp(7))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f).apply {
                 marginEnd = dp(5)
             }
             setOnClickListener { OrderCollector.clearSession() }
         })
         actRow.addView(TextView(this).apply {
-            text = "Cocokkan"
+            text = "Simpan"
             textSize = 10.5f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             background = roundedBg("#16A34A", 9)
             setPadding(dp(8), dp(7), dp(8), dp(7))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f).apply {
                 marginEnd = dp(5)
             }
             setOnClickListener {
@@ -325,15 +376,28 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             }
         })
         val btnSync = TextView(this).apply {
-            text = "Sync"
+            text = "Kirim"
             textSize = 10.5f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             background = roundedBg("#1D4ED8", 9)
             setPadding(dp(8), dp(7), dp(8), dp(7))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f)
-            setOnClickListener { scope.launch { flushQueue(isAuto = false) } }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.05f)
+            setOnClickListener {
+                val now = System.currentTimeMillis()
+                val q = OrderCollector.queueCount()
+                if (q == 0) {
+                    scope.launch { flushQueue(isAuto = false) }
+                } else if (now > syncConfirmUntil) {
+                    syncConfirmUntil = now + 4500L
+                    OrderCollector.setMessage("Ketuk 'Yakin?' sekali lagi untuk kirim $q ID")
+                    refreshUi()
+                } else {
+                    syncConfirmUntil = 0L
+                    scope.launch { flushQueue(isAuto = false) }
+                }
+            }
         }
         syncBtn = btnSync
         actRow.addView(btnSync)
@@ -341,7 +405,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
 
         root.addView(panel)
 
-        // Compact Draggable Mini Pill (NEVER blocks bottom nav!)
+        // Compact Draggable Mini Pill
         val mini = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -369,12 +433,12 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         mini.addView(btnPlay)
 
         val btnExpand = TextView(this).apply {
-            text = "TT • 0 ▾"
+            text = "SHP • Auto • 0 ▾"
             textSize = 10.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             background = roundedBg("#334155", 99)
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(9), dp(5), dp(9), dp(5))
             setOnClickListener {
                 isPanelOpen = !isPanelOpen
                 refreshUi()
@@ -411,15 +475,6 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             refreshUi()
             return
         }
-        // On Android 11+ (API 30+), TikTok OCR runs silently via AccessibilityService.takeScreenshot()!
-        if (next && OrderCollector.activePlatform == "TikTok" && Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !OcrCaptureService.isRunning) {
-            OrderCollector.setMessage("Meminta izin OCR TikTok...")
-            val intent = Intent(this, ScreenCapturePermissionActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            return
-        }
         OrderCollector.setRecordingState(next)
         if (next) {
             SrfAccessibilityService.scanNow()
@@ -428,23 +483,27 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
 
     private suspend fun flushQueue(isAuto: Boolean) {
         if (OrderCollector.isSending) return
+        val url = Prefs.getAppUrl(this)
+        if (!url.contains("/exec")) {
+            if (!isAuto) OrderCollector.setMessage("Isi URL /exec di tab Setelan dulu")
+            return
+        }
         if (!OrderCollector.isOnline) {
             if (!isAuto) OrderCollector.setMessage("Offline • ${OrderCollector.queueCount()} di antrean lokal")
             return
         }
         val queue = Prefs.getPendingQueue(this)
-        val url = Prefs.getAppUrl(this)
 
         if (queue.isEmpty()) {
             if (!isAuto) {
                 OrderCollector.setSendingState(true)
-                OrderCollector.setMessage("Menarik cache penuh...")
+                OrderCollector.setMessage("Menarik cache dari Sheet...")
                 when (val cr = SheetApiClient.fetchFullCache(url)) {
                     is SheetApiClient.CacheResult.Ok -> {
                         Prefs.saveCache(this, cr.items)
                         OrderCollector.invalidateCacheIndex()
                         Prefs.setLastSyncTs(this, System.currentTimeMillis())
-                        OrderCollector.setMessage("Cache latar: ${cr.items.size} data siap")
+                        OrderCollector.setMessage("Cache siap: ${cr.items.size} data")
                     }
                     is SheetApiClient.CacheResult.Err -> OrderCollector.setMessage(cr.message)
                 }
@@ -454,7 +513,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         }
 
         OrderCollector.setSendingState(true)
-        OrderCollector.setMessage("Sync ${queue.size} pesanan...")
+        OrderCollector.setMessage("Mengirim ${queue.size} pesanan...")
 
         val groups = queue.groupBy { it.platform to it.status }
         val remaining = queue.toMutableList()
@@ -504,7 +563,7 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
                 }
                 is SheetApiClient.CacheResult.Err -> {}
             }
-            OrderCollector.setMessage("✓ Sync $totalSent selesai" + if (remaining.isNotEmpty()) " • sisa ${remaining.size}" else "")
+            OrderCollector.setMessage("✓ Terkirim $totalSent ID" + if (remaining.isNotEmpty()) " • sisa ${remaining.size}" else "")
         } else if (lastErr.isNotEmpty()) {
             OrderCollector.setMessage(lastErr)
         }
@@ -541,18 +600,54 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
         val sessionCnt = sessionItems.size
         val qCnt = OrderCollector.queueCount()
 
-        statusBtn?.apply {
-            setTextColor(textCol)
-            background = roundedBg(if (dark) "#1E293B" else "#F1F5F9", 10, panelBorder, 1)
-            val stDisplay = if (OrderCollector.activeStatus == "BLOKIR") "Tab Ditahan" else "${OrderCollector.activeStatus} (Auto)"
-            text = "$pfShort • $stDisplay"
+        platformTv?.text = OrderCollector.activePlatform
+        platformTv?.setTextColor(textCol)
+
+        val isAuto = OrderCollector.isAutoStatus
+        modeToggleBtn?.apply {
+            text = if (isAuto) "AUTO" else "MANUAL"
+            setTextColor(Color.WHITE)
+            background = roundedBg(if (isAuto) "#0284C7" else "#16A34A", 8)
+        }
+
+        val activeSt = OrderCollector.activeStatus
+        statusChipViews.forEach { (st, tv) ->
+            val selected = activeSt.equals(st, ignoreCase = true)
+            tv.setTextColor(
+                when {
+                    selected -> Color.WHITE
+                    dark -> Color.parseColor("#CBD5E1")
+                    else -> Color.parseColor("#334155")
+                }
+            )
+            tv.background = roundedBg(
+                when {
+                    selected && isAuto -> "#0284C7"
+                    selected -> "#16A34A"
+                    dark -> "#1E293B"
+                    else -> "#F1F5F9"
+                },
+                8,
+                when {
+                    selected && isAuto -> "#0284C7"
+                    selected -> "#16A34A"
+                    else -> panelBorder
+                },
+                1
+            )
         }
 
         val rec = OrderCollector.isRecording
         playBtn?.text = if (rec) "⏸" else "▶"
         playBtn?.background = roundedBg(if (rec) "#DC2626" else "#16A34A", 99)
 
-        expandBtn?.text = "$pfShort • $sessionCnt" + if (isPanelOpen) " ▴" else " ▾"
+        val stPill = when {
+            activeSt == "BLOKIR" -> if (isAuto) "A:Blok" else "M:Blok"
+            activeSt == "Auto" -> "Auto"
+            isAuto -> "A:$activeSt"
+            else -> "M:$activeSt"
+        }
+        expandBtn?.text = "$pfShort • $stPill • $sessionCnt" + if (isPanelOpen) " ▴" else " ▾"
 
         val updCnt = sessionItems.count { it.matchState == "update" }
         val sameCnt = sessionItems.count { it.matchState == "same" }
@@ -567,11 +662,11 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
             box.removeAllViews()
             if (sessionItems.isEmpty()) {
                 box.addView(TextView(this).apply {
-                    text = "Belum ada ID terbaca.\nTekan ▶ lalu geser ke bawah."
+                    text = "Belum ada ID.\nPilih AUTO atau status Manual, lalu tekan ▶."
                     textSize = 10f
                     gravity = Gravity.CENTER
                     setTextColor(Color.parseColor("#64748B"))
-                    setPadding(dp(4), dp(18), dp(4), dp(18))
+                    setPadding(dp(4), dp(16), dp(4), dp(16))
                 })
             } else {
                 sessionItems.forEachIndexed { idx, entry ->
@@ -665,7 +760,9 @@ class FloatingBubbleService : Service(), OrderCollector.Listener {
 
         syncBtn?.isEnabled = !OrderCollector.isSending
         syncBtn?.alpha = if (OrderCollector.isSending) 0.6f else 1f
-        syncBtn?.text = if (qCnt > 0) "Sync ($qCnt)" else "Sync"
+        val confirming = System.currentTimeMillis() <= syncConfirmUntil && qCnt > 0
+        syncBtn?.text = if (confirming) "Yakin?" else if (qCnt > 0) "Kirim ($qCnt)" else "Kirim"
+        syncBtn?.background = roundedBg(if (confirming) "#DC2626" else "#1D4ED8", 9)
 
         rootView?.requestLayout()
         rootView?.invalidate()

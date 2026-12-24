@@ -16,6 +16,17 @@ object OrderIdExtractor {
 
     val ALL_STATUSES = listOf("Transit", "Terkirim", "Selesai", "Batal", "Gagal", "Retur")
 
+    private val NON_UPDATABLE_KEYWORDS = listOf(
+        "untuk diproses",
+        "menunggu penyerahan",
+        "menunggu pengaturan",
+        "belum dibayar",
+        "belum bayar",
+        "siap dikirim",
+        "perlu dikemas",
+        "perlu dikirim"
+    )
+
     fun detectPlatformFromPackage(pkg: String): String? {
         val p = pkg.lowercase()
         return when {
@@ -27,81 +38,85 @@ object OrderIdExtractor {
         }
     }
 
+    /**
+     * Deteksi tab status aktif:
+     * 1. Cek `selectedLabels` (node tab dengan isSelected == true) lebih dulu.
+     *    Hanya blokir jika TAB YANG SEDANG TERPILIH adalah tab non-update.
+     * 2. Jangan blokir berdasarkan seluruh teks layar (`allLower`), karena menu tab bar atas
+     *    Shopee/TikTok/Lazada selalu menampilkan label seperti "Perlu Dikirim" / "Belum Bayar".
+     * 3. Cek judul/filter eksplisit di 25 baris teratas.
+     * 4. Hitung frekuensi badge status kartu pada layar untuk menentukan status mayoritas.
+     */
     fun detectStatusFromLines(lines: List<String>, selectedLabels: List<String>, platform: String): String? {
-        for (raw in selectedLabels) {
+        val selLower = selectedLabels.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+
+        // 1. Cek tab yang benar-benar sedang dipilih (isSelected)
+        for (raw in selLower) {
+            if (NON_UPDATABLE_KEYWORDS.any { raw.contains(it) }) {
+                return "BLOKIR"
+            }
             val s = mapStatusKeyword(raw, platform)
             if (s != null) return s
         }
-        val headerScope = lines.take(25).map { it.trim().lowercase() }
-        // BLOKIR tab proses/belum dikirim agar status lama TIDAK PERNAH kebawa ke layar ini!
-        val isNonUpdatable = headerScope.any {
-            it.contains("untuk diproses") ||
-                it.contains("menunggu penyerahan") ||
-                it.contains("menunggu pengaturan") ||
-                it.contains("perlu dikirim") ||
-                it.contains("belum dibayar") ||
-                it.contains("belum bayar") ||
-                it.contains("siap dikirim") ||
-                it.contains("perlu dikemas")
-        }
-        // Cek dulu apakah ada tab/filter eksplisit yang memang valid
-        val hasExplicitFailed = headerScope.any {
-            it.contains("pengantaran gagal") || it.contains("pengiriman gagal") || it.contains("gagal kirim")
-        }
-        val hasExplicitReturn = headerScope.any {
-            it.contains("kelola pengembalian") || it.contains("pengembalian barang") ||
-                it.contains("pengembalian dana") || it.contains("sedang dikembalikan")
-        }
-        val hasExplicitCancel = headerScope.any {
-            it == "pembatalan" || it.startsWith("pembatalan (") || it == "pembatalan baru"
-        }
-        if (isNonUpdatable && !hasExplicitFailed && !hasExplicitReturn && !hasExplicitCancel) {
-            return "BLOKIR"
-        }
 
-        // PRIORITAS 1: Filter header TikTok/Shopee/Lazada yang spesifik
-        // Jangan sampai tulisan "Dibatalkan" di dalam kartu menimpa filter "Pengantaran gagal"!
+        val allLower = lines.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val headerScope = allLower.take(25)
+
+        // 2. Judul/filter spesifik yang memang hanya muncul di halaman khusus
         if (headerScope.any { it.contains("pengantaran gagal") || it.contains("pengiriman gagal") || it.contains("gagal kirim") }) {
             return "Gagal"
         }
-        if (headerScope.any { it.contains("kelola pengembalian") || it.contains("pengembalian barang") || it.contains("pengembalian dana") || it.contains("sedang dikembalikan") }) {
+        if (headerScope.any {
+                it.contains("kelola pengembalian") || it.contains("pengembalian barang") ||
+                    it.contains("pengembalian dana") || it.contains("sedang dikembalikan")
+            }) {
             return "Retur"
         }
         if (headerScope.any { it == "pembatalan" || it.startsWith("pembatalan (") || it == "pembatalan baru" }) {
             return "Batal"
         }
 
+        // 3. Penanda khusus isi kartu Lazada "Penjemputan Paket" / "Status Cetak" (tidak ada di tab bar biasa)
+        val hasLazadaProcessCard = platform == "Lazada" && allLower.take(50).any {
+            it.contains("penjemputan paket") || it.contains("status cetak")
+        }
+
+        // 4. Hitung frekuensi label status di isi layar (tanpa memblokir hanya karena teks tab bar)
         val counts = LinkedHashMap<String, Int>()
-        val scope = lines.take(70)
-        for (raw in scope) {
-            val l = raw.trim().lowercase()
+        val scope = allLower.take(90)
+        for (l in scope) {
             val mapped = when {
                 l.contains("pengantaran gagal") || l.contains("pengiriman gagal") || l.contains("gagal kirim") -> "Gagal"
                 l == "kelola pengembalian" || l == "pengembalian barang" || l == "pengembalian dana" ||
-                    l == "sedang dikembalikan" -> "Retur"
+                    l == "sedang dikembalikan" || l.startsWith("pengembalian (") -> "Retur"
                 l == "dibatalkan" || l.startsWith("dibatalkan (") || l == "pembatalan" || l == "pembatalan baru" ||
-                    l == "dibatalkan oleh pembeli" || l == "dibatalkan oleh tiktok" || l == "dibatalkan oleh penjual" -> "Batal"
-                l == "dikonfirmasi" || l == "selesai" || l == "terkonfirmasi" -> "Selesai"
-                l == "terkirim" || l == "telah dikirimkan" || l == "telah dikirim" -> "Terkirim"
+                    l == "dibatalkan oleh pembeli" || l == "dibatalkan oleh tiktok" || l == "dibatalkan oleh penjual" ||
+                    l == "pesanan dibatalkan" -> "Batal"
+                l == "dikonfirmasi" || l == "selesai" || l == "terkonfirmasi" || l.startsWith("selesai (") -> "Selesai"
+                l == "terkirim" || l == "telah dikirimkan" || l == "telah dikirim" || l == "pesanan terkirim" -> "Terkirim"
                 l == "sedang transit" || l == "sudah kirim" || l == "sedang dikirim" ||
-                    (platform == "Lazada" && l == "pengiriman") -> "Transit"
+                    l == "dalam pengiriman" || (platform == "Lazada" && l == "pengiriman") -> "Transit"
                 else -> null
             }
             if (mapped != null) counts[mapped] = (counts[mapped] ?: 0) + 1
         }
-        if ((counts["Gagal"] ?: 0) > 0) return "Gagal"
-        return counts.maxByOrNull { it.value }?.key
+
+        val best = counts.maxByOrNull { it.value }?.key
+        if (best != null) return best
+        if (hasLazadaProcessCard) return "BLOKIR"
+        return null
     }
 
     private fun mapStatusKeyword(raw: String, platform: String): String? {
         val l = raw.trim().lowercase()
         return when {
-            l.contains("dibatalkan") || l.contains("pembatalan") || l.contains("canceled") -> "Batal"
-            l.contains("pengantaran gagal") || l.contains("pengiriman gagal") || l.contains("gagal kirim") -> "Gagal"
+            l.contains("dibatalkan") || l.contains("pembatalan") || l.contains("canceled") || l.contains("batal") -> "Batal"
+            l.contains("pengantaran gagal") || l.contains("pengiriman gagal") || l.contains("gagal kirim") || l == "gagal" -> "Gagal"
             l.contains("pengembalian") || l.contains("retur") || l.contains("dikembalikan") -> "Retur"
             l.contains("dikonfirmasi") || l.contains("selesai") || l.contains("terkonfirmasi") -> "Selesai"
             l.contains("terkirim") || l.contains("telah dikirim") -> "Terkirim"
-            l.contains("sedang transit") || l.contains("sudah kirim") ||
+            l.contains("sedang transit") || l.contains("sudah kirim") || l.contains("sedang dikirim") ||
+                l.contains("dalam pengiriman") || l == "transit" ||
                 (platform == "Shopee" && l == "dikirim") || (platform == "Lazada" && l == "pengiriman") -> "Transit"
             else -> null
         }

@@ -45,11 +45,11 @@ object Prefs {
     private const val NAME = "srf_status_updater_prefs"
     private const val CACHE_FILE = "cache_paket.json"
     private const val RECENT_FILE = "recent_updates.json"
-    const val DEFAULT_APP_URL =
-        "https://script.google.com/macros/s/AKfycbzNiMVVjjj-rPXejrwoTE2w3mwWAUBKNZ2t8I-bxV02s5eOUR9xxQfZhrJC3O-7BMOL/exec"
+    const val DEFAULT_APP_URL = ""
 
     private const val K_URL = "app_url"
     private const val K_STATUS = "selected_status"
+    private const val K_AUTO_STATUS = "auto_status"
     private const val K_PLATFORM = "selected_platform"
     private const val K_PILL_MODE = "pill_mode" // seller | all
     private const val K_DARK_THEME = "dark_theme"
@@ -66,12 +66,15 @@ object Prefs {
     private fun recentFile(ctx: Context) = File(ctx.filesDir, RECENT_FILE)
 
     fun getAppUrl(ctx: Context): String =
-        sp(ctx).getString(K_URL, DEFAULT_APP_URL)?.trim().orEmpty().ifBlank { DEFAULT_APP_URL }
+        sp(ctx).getString(K_URL, DEFAULT_APP_URL)?.trim().orEmpty()
     fun setAppUrl(ctx: Context, url: String) = sp(ctx).edit().putString(K_URL, url.trim()).apply()
 
     fun getSelectedStatus(ctx: Context): String =
         sp(ctx).getString(K_STATUS, "Transit")?.trim().orEmpty().ifBlank { "Transit" }
     fun setSelectedStatus(ctx: Context, status: String) = sp(ctx).edit().putString(K_STATUS, status).apply()
+
+    fun isAutoStatus(ctx: Context): Boolean = sp(ctx).getBoolean(K_AUTO_STATUS, true)
+    fun setAutoStatus(ctx: Context, auto: Boolean) = sp(ctx).edit().putBoolean(K_AUTO_STATUS, auto).apply()
 
     fun getSelectedPlatform(ctx: Context): String =
         sp(ctx).getString(K_PLATFORM, "Shopee")?.trim().orEmpty().ifBlank { "Shopee" }

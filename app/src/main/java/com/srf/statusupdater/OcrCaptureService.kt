@@ -45,7 +45,7 @@ class OcrCaptureService : Service() {
             if (isRunning && OrderCollector.isRecording && OrderCollector.activePlatform == "TikTok") {
                 captureOnce()
             }
-            bgHandler?.postDelayed(this, 1100L)
+            bgHandler?.postDelayed(this, 1200L)
         }
     }
 
@@ -152,15 +152,17 @@ class OcrCaptureService : Service() {
             recognizer.process(input)
                 .addOnSuccessListener { result ->
                     val lines = result.textBlocks.flatMap { b -> b.lines.map { it.text.trim() } }.filter { it.isNotEmpty() }
-                    val detectedSt = OrderIdExtractor.detectStatusFromLines(lines, emptyList(), "TikTok")
-                    if (detectedSt != null && detectedSt != OrderCollector.activeStatus) {
-                        OrderCollector.setStatus(detectedSt)
+                    val targetStatus = if (OrderCollector.isAutoStatus) {
+                        val detectedSt = OrderIdExtractor.detectStatusFromLines(lines, emptyList(), "TikTok")
+                        if (detectedSt != null) OrderCollector.setStatus(detectedSt)
+                        detectedSt
+                    } else {
+                        OrderCollector.activeStatus
                     }
-                    val ids = OrderIdExtractor.extract(lines, "TikTok")
-                    if (ids.isNotEmpty()) {
-                        val added = OrderCollector.addIds(ids)
-                        if (added > 0) {
-                            OrderCollector.setMessage("+$added ID OCR (TikTok • ${OrderCollector.activeStatus})")
+                    if (!targetStatus.isNullOrBlank() && targetStatus != "BLOKIR" && targetStatus != "Auto") {
+                        val ids = OrderIdExtractor.extract(lines, "TikTok")
+                        if (ids.isNotEmpty()) {
+                            OrderCollector.addIds(ids, targetStatus)
                         }
                     }
                 }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.srf.statusupdater"
         minSdk = 24
         targetSdk = 34
-        versionCode = 20
-        versionName = "2.0.9"
+        versionCode = 23
+        versionName = "2.2.0-r2"
     }
 
     buildTypes {
